@@ -10,8 +10,10 @@ const fs      = require('fs');
 const fsp     = require('fs/promises');
 const crypto  = require('crypto');
 const express = require('express');
+const QRCode    = require('qrcode');
 const db        = require('./db');
 const files     = require('./files');
+const { safeEqual, safeColor, safePublicPath, clientAddress } = require('./safe');
 const guestbook = require('./guestbook');
 const gallery   = require('./gallery');
 const rsvp      = require('./rsvp');
@@ -42,14 +44,6 @@ function signCookie(token) {
   return crypto.createHmac('sha256', token).update('event-portal-admin-v1').digest('hex');
 }
 
-function safeEqual(a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false;
-  const ba = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ba.length !== bb.length) return false;
-  return crypto.timingSafeEqual(ba, bb);
-}
-
 function parseCookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie || '').split(';')) {
@@ -62,8 +56,39 @@ function parseCookies(req) {
   return out;
 }
 
-function cookieHeader(value, maxAge) {
-  return `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`;
+function cookieHeader(value, maxAge, req) {
+  const secure = req && req.secure ? '; Secure' : '';
+  return `${COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`;
+}
+
+const loginAttempts = new Map();
+function limitLogin(req, res, next) {
+  const ip = clientAddress(req);
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const times = (loginAttempts.get(ip) || []).filter((t) => t > now - windowMs);
+  loginAttempts.set(ip, times);
+  if (times.length >= 12) {
+    res.setHeader('Retry-After', '60');
+    return res.status(429).json({ error: 'Too many login attempts. Please wait a moment.' });
+  }
+  res.locals.noteLoginFailure = () => {
+    times.push(Date.now());
+    loginAttempts.set(ip, times);
+  };
+  next();
+}
+
+function requireSameSite(req, res, next) {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+  const host = req.headers.host;
+  const source = req.headers.origin || req.headers.referer || req.headers.referrer;
+  if (!host) return res.status(403).json({ error: 'Cross-site request blocked.' });
+  if (!source) return next();
+  try {
+    if (new URL(source).host === host) return next();
+  } catch { /* fall through */ }
+  return res.status(403).json({ error: 'Cross-site request blocked.' });
 }
 
 function isAuthed(req) {
@@ -102,7 +127,7 @@ function serializeEvent(row, extras = {}) {
     eventDate:         row.event_date,
     status:            row.status,
     themePreset:       row.theme_preset,
-    theme:             parseJson(row.theme_json, {}),
+    theme:             readTheme(parseJson(row.theme_json, {})),
     headerEmoji:       row.header_emoji,
     enableQuiz:        !!row.enable_quiz,
     enableLeaderboard: !!row.enable_leaderboard,
@@ -186,7 +211,8 @@ function readTheme(value) {
   const out = {};
   for (const [key, raw] of Object.entries(value)) {
     const dest = aliases[key];
-    if (dest && typeof raw === 'string' && raw.trim()) out[dest] = raw.trim();
+    const color = dest && typeof raw === 'string' ? safeColor(raw) : null;
+    if (color) out[dest] = color;
   }
   return out;
 }
@@ -236,7 +262,7 @@ function photoSize(value) {
 
 function cleanPhoto(p) {
   return {
-    src:     str(p?.src, 240, ''),
+    src:     safePublicPath(str(p?.src, 240, '')) || '',
     caption: str(p?.caption, 80, ''),
     size:    photoSize(p?.size),
   };
@@ -252,7 +278,7 @@ function cleanBackgrounds(list) {
   const out = [];
   const seen = new Set();
   for (const item of list) {
-    const src = str(typeof item === 'string' ? item : (item && item.src), 240, '');
+    const src = safePublicPath(str(typeof item === 'string' ? item : (item && item.src), 240, ''));
     if (!src || src.startsWith('blob:') || seen.has(src)) continue;
     seen.add(src);
     out.push(src);
@@ -284,21 +310,24 @@ function applyQuizLook(eventId, body) {
 
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
-router.post('/login', (req, res) => {
+router.use(requireSameSite);
+
+router.post('/login', limitLogin, (req, res) => {
   const token = adminToken();
   if (!token) {
     return res.status(503).json({ error: 'ADMIN_TOKEN is not set on the server (minimum 8 characters).' });
   }
   const given = typeof req.body?.token === 'string' ? req.body.token : '';
   if (!safeEqual(given, token)) {
+    if (res.locals.noteLoginFailure) res.locals.noteLoginFailure();
     return res.status(401).json({ error: 'Invalid admin token.' });
   }
-  res.setHeader('Set-Cookie', cookieHeader(signCookie(token), COOKIE_MAX));
+  res.setHeader('Set-Cookie', cookieHeader(signCookie(token), COOKIE_MAX, req));
   res.json({ ok: true });
 });
 
 router.post('/logout', (req, res) => {
-  res.setHeader('Set-Cookie', cookieHeader('', 0));
+  res.setHeader('Set-Cookie', cookieHeader('', 0, req));
   res.json({ ok: true });
 });
 
@@ -503,7 +532,7 @@ router.post('/events/:id/duplicate', (req, res) => {
         (id, slug, name, description, occasion_type, event_date, status, theme_preset, theme_json,
          header_emoji, enable_quiz, enable_leaderboard, enable_gallery, enable_music, enable_guestbook,
          enable_rsvp, venue, start_time, schedule_json)
-      VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       newId, slug, name, event.description || '',
       event.occasion_type, event.event_date,
@@ -575,6 +604,23 @@ router.post('/events/:id/duplicate', (req, res) => {
   });
 });
 
+router.get('/events/:id/qr.png', async (req, res) => {
+  const event = eventById(req.params.id);
+  if (!event) return res.status(404).json({ error: 'Event not found.' });
+  const host = req.get('host');
+  if (!host) return res.status(400).json({ error: 'Host is required.' });
+  const url = `${req.protocol}://${host}/e/${event.slug}`;
+  try {
+    const png = await QRCode.toBuffer(url, { type: 'png', width: 480, margin: 1, errorCorrectionLevel: 'M' });
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(png);
+  } catch (err) {
+    console.error('GET qr:', err);
+    res.status(500).json({ error: 'Unable to build QR code.' });
+  }
+});
+
 router.get('/events/:id/scores', (req, res) => {
   const event = eventById(req.params.id);
   if (!event) return res.status(404).json({ error: 'Event not found.' });
@@ -606,7 +652,7 @@ router.get('/events/:id/guestbook', (req, res) => {
   try {
     const event = eventById(req.params.id);
     if (!event) return res.status(404).json({ error: 'Event not found.' });
-    const entries = guestbook.serialize(guestbook.list(event.id));
+    const entries = guestbook.serialize(guestbook.list(event.id), event.id);
     res.json({ count: entries.length, entries });
   } catch (err) {
     console.error('GET admin guestbook:', err);
@@ -747,11 +793,20 @@ function readQuestionBody(body, fallback = {}) {
   }
 
   const type = str(body.type, 20, fallback.question_type || 'text') || 'text';
+  let image = fallback.image_url || null;
+  if (body.image !== undefined) {
+    const raw = str(body.image, 240, '');
+    if (!raw) image = null;
+    else {
+      image = safePublicPath(raw);
+      if (!image) return { error: 'Image must be a file already in this portal (/images/…).' };
+    }
+  }
   return {
     submittedBy: str(body.submittedBy, 60, fallback.submitted_by || null),
     type:        type === 'photo' ? 'photo' : 'text',
     question,
-    image:       str(body.image, 240, fallback.image_url || null),
+    image,
     options,
     correctIndex,
     funFact:     str(body.funFact, 400, fallback.fun_fact || null),
@@ -920,13 +975,16 @@ router.post('/events/:id/media', async (req, res) => {
     const raw = await files.readLimited(req, MAX_UPLOAD);
     const parsed = files.parseMultipartFile(raw, req.headers['content-type']);
     const kind = req.query.kind === 'music' ? 'music' : 'image';
-    const ext = path.extname(parsed.filename).toLowerCase();
-    if (kind === 'music' && ext !== '.mp3') {
-      return res.status(400).json({ error: 'Only .mp3 files can be uploaded for this event.' });
+    const claimed = path.extname(parsed.filename).toLowerCase();
+    const ext = files.acceptedUpload(parsed.buffer, kind === 'music' ? 'music' : 'media', claimed);
+    if (!ext) {
+      return res.status(400).json({
+        error: kind === 'music'
+          ? 'Only .mp3 files can be uploaded for this event.'
+          : 'Files must be jpg, png, gif, webp, mp4, or webm.',
+      });
     }
-    if (kind === 'image' && !files.IMAGE_EXTS.has(ext)) {
-      return res.status(400).json({ error: 'Files must be jpg, png, gif, webp, mp4, or webm.' });
-    }
+    parsed.filename = `${path.basename(parsed.filename, path.extname(parsed.filename))}${ext}`;
     const dir = files.eventMediaDir(kind, event.id);
     if (!dir) return res.status(400).json({ error: 'Invalid event.' });
     fs.mkdirSync(dir, { recursive: true });
@@ -939,7 +997,8 @@ router.post('/events/:id/media', async (req, res) => {
   } catch (err) {
     const status = err.status || 500;
     if (status >= 500) console.error('POST event media:', err);
-    res.status(status).json({ error: err.message || 'Upload failed.' });
+    const message = status >= 500 ? 'Upload failed.' : (err.message || 'Upload failed.');
+    res.status(status).json({ error: message });
   }
 });
 

@@ -6,14 +6,15 @@
   "type": "commonjs",
   "scripts": {
     "start": "node api/server.js",
-    "seed": "node api/seed.js"
+    "seed": "node api/seed.js",
+    "test": "node --test api/*.test.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "better-sqlite3": "^12.2.0",
-    "cors": "^2.8.5",
-    "express": "^4.19.2"
+    "express": "^4.22.3",
+    "qrcode": "^1.5.4"
   }
 }
