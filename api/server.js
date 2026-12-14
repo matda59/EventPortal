@@ -4,8 +4,8 @@ const path    = require('path');
 const fsp     = require('fs/promises');
 const crypto  = require('crypto');
 const express = require('express');
-const cors    = require('cors');
 const db      = require('./db');
+const { safeColor, safePublicPath, clientAddress } = require('./safe');
 
 const admin = require('./admin');
 const files = require('./files');
@@ -16,8 +16,11 @@ const requests = require('./requests');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
+app.disable('x-powered-by');
 
-const PUBLIC_DIR      = path.join(__dirname, '..', 'public');
+const PUBLIC_DIR      = process.env.PORTAL_PUBLIC_DIR
+  ? path.resolve(process.env.PORTAL_PUBLIC_DIR)
+  : path.join(__dirname, '..', 'public');
 const ADMIN_DIR       = path.join(__dirname, '..', 'admin');
 const MUSIC_DIR       = path.join(PUBLIC_DIR, 'music');
 const IMAGES_DIR      = path.join(PUBLIC_DIR, 'images');
@@ -28,8 +31,33 @@ const NAME_MAX        = 30;
 fsp.mkdir(IMAGES_DIR, { recursive: true }).catch(() => {});
 fsp.mkdir(MUSIC_DIR,  { recursive: true }).catch(() => {});
 
+// Keep trusting one proxy so req.secure still follows X-Forwarded-Proto.
+// Rate limits use the socket address unless TRUST_PROXY=1, so a spoofed
+// X-Forwarded-For header cannot skip them on a directly published port.
 app.set('trust proxy', 1);
-app.use(cors());
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy', [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'self'",
+    "object-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:",
+    "connect-src 'self'",
+  ].join('; '));
+  next();
+});
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 app.use('/api/admin', admin);
 app.use(express.json({ limit: '16kb' }));
 
@@ -55,7 +83,7 @@ function normalizeTheme(raw) {
   const theme = (raw && typeof raw === 'object') ? raw : {};
   const out = {};
   for (const [camel, css] of THEME_PAIRS) {
-    const val = theme[camel] || theme[css];
+    const val = safeColor(theme[camel] || theme[css]);
     if (val) {
       out[camel] = val;
       out[css] = val;
@@ -64,11 +92,33 @@ function normalizeTheme(raw) {
   return out;
 }
 
+function asText(value, max) {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, max);
+}
+
+function presentEcard(raw) {
+  const ecard = (raw && typeof raw === 'object') ? raw : {};
+  const photos = Array.isArray(ecard.photos) ? ecard.photos : [];
+  return {
+    greeting: asText(ecard.greeting, 120),
+    subGreeting: asText(ecard.subGreeting, 160),
+    message: asText(ecard.message, 800),
+    buttonText: asText(ecard.buttonText, 80),
+    photos: photos.slice(0, 8).map((p) => ({
+      src: safePublicPath(p && p.src) || '',
+      caption: asText(p && p.caption, 80),
+      size: Number.isFinite(Number(p && p.size)) ? Number(p.size) : 100,
+    })).filter((p) => p.src),
+    backgrounds: eventBackgrounds({ ecard_json: JSON.stringify({ backgrounds: ecard.backgrounds }) }),
+  };
+}
+
 function eventBackgrounds(quiz) {
   const ecard = parseJson(quiz?.ecard_json, {});
   const list = [];
   const add = (value) => {
-    const url = String(value || '').trim();
+    const url = safePublicPath(value);
     if (url && !list.includes(url)) list.push(url);
   };
   if (Array.isArray(ecard.backgrounds)) ecard.backgrounds.forEach(add);
@@ -98,7 +148,7 @@ function presentQuestion(eventId, q) {
     submittedBy: q.submitted_by,
     type:        q.question_type,
     question:    q.question,
-    image:       q.image_url || null,
+    image:       safePublicPath(q.image_url),
     options:     parseJson(q.options_json, []),
     funFact:     q.fun_fact || null,
     audioClip:   files.presentClip(eventId, q.audio_clip || null),
@@ -146,7 +196,16 @@ function cleanGuestQuestion(body) {
 }
 
 function fetchScores(eventId) {
-  return db.prepare('SELECT * FROM score_submissions WHERE event_id = ?').all(eventId);
+  return db.prepare(`
+    SELECT player_name, score, total_questions, created_at
+    FROM score_submissions
+    WHERE event_id = ?
+    ORDER BY
+      CASE WHEN total_questions > 0 THEN CAST(score AS REAL) / total_questions ELSE 0 END DESC,
+      score DESC,
+      created_at ASC
+    LIMIT ?
+  `).all(eventId, MAX_LEADERBOARD);
 }
 
 function rankAndFormat(rows) {
@@ -168,7 +227,7 @@ function rankAndFormat(rows) {
 }
 
 function clientIp(req) {
-  return req.ip || req.socket.remoteAddress || 'unknown';
+  return clientAddress(req);
 }
 
 function rateLimit({ windowMs, max }) {
@@ -363,8 +422,8 @@ app.get('/api/events/:slug/public-config', (req, res) => {
           eventName:      event.name,
           description:    event.description || null,
           welcomeMessage: 'This event has ended. Thanks for celebrating with us.',
-          heroImage:      quiz?.hero_image     ?? null,
-          bgImage:        quiz?.hero_image     ?? null,
+          heroImage:      safePublicPath(quiz?.hero_image),
+          bgImage:        safePublicPath(quiz?.hero_image),
           bgImages:       eventBackgrounds(quiz),
           occasionType:   event.occasion_type  || null,
           headerEmoji:    event.header_emoji   || null,
@@ -400,8 +459,8 @@ app.get('/api/events/:slug/public-config', (req, res) => {
         description:    event.description || null,
         eventDate:      event.event_date  || null,
         welcomeMessage: quiz?.welcome_message ?? null,
-        heroImage:      quiz?.hero_image     ?? null,
-        bgImage:        quiz?.hero_image     ?? null,
+        heroImage:      safePublicPath(quiz?.hero_image),
+        bgImage:        safePublicPath(quiz?.hero_image),
         bgImages:       eventBackgrounds(quiz),
         occasionType:   event.occasion_type  || null,
         headerEmoji:    event.header_emoji   || null,
@@ -410,7 +469,7 @@ app.get('/api/events/:slug/public-config', (req, res) => {
         schedule:       presentSchedule(event.schedule_json),
         theme:          normalizeTheme(parseJson(event.theme_json || quiz?.theme_json, {})),
       },
-      ecard:      parseJson(quiz?.ecard_json, {}),
+      ecard:      presentEcard(parseJson(quiz?.ecard_json, {})),
       audio:      presentAudio(event.id, parseJson(quiz?.audio_json, {})),
       scoreTiers: parseJson(quiz?.score_tiers_json, []),
       questions:  event.enable_quiz ? questions.map((q) => presentQuestion(event.id, q)) : [],
@@ -470,7 +529,7 @@ app.post('/api/events/:slug/questions', limitQuestions, async (req, res) => {
 
     let imageUrl = null;
     if (photo) {
-      const ext = sniffImageExt(photo);
+      const ext = files.sniffImageExt(photo);
       if (!ext) return res.status(400).json({ error: 'Photo must be a jpg, png, gif, or webp.' });
       const dir = files.eventMediaDir('image', event.id);
       if (!dir) return res.status(400).json({ error: 'Invalid event.' });
@@ -483,27 +542,30 @@ app.post('/api/events/:slug/questions', limitQuestions, async (req, res) => {
     }
 
     const quiz = ensureQuiz(event);
-    const count = db.prepare(
-      'SELECT COUNT(*) AS n FROM quiz_questions WHERE quiz_id = ?'
-    ).get(quiz.id).n;
-    if (count >= MAX_QUESTIONS) {
-      if (written) await fsp.unlink(written).catch(() => {});
-      return res.status(400).json({ error: 'This quiz is full.' });
-    }
-
-    const max = db.prepare(
-      'SELECT COALESCE(MAX(sort_order), -1) AS n FROM quiz_questions WHERE quiz_id = ?'
-    ).get(quiz.id).n;
     const id = uid();
-    db.prepare(`
-      INSERT INTO quiz_questions
-        (id, quiz_id, sort_order, submitted_by, question_type, question,
-         image_url, options_json, correct_index, fun_fact, audio_clip)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-    `).run(
-      id, quiz.id, max + 1, parsed.name, imageUrl ? 'photo' : 'text', parsed.question,
-      imageUrl, JSON.stringify(parsed.options), parsed.correctIndex, parsed.funFact,
-    );
+    const insertQuestion = db.transaction(() => {
+      const count = db.prepare(
+        'SELECT COUNT(*) AS n FROM quiz_questions WHERE quiz_id = ?'
+      ).get(quiz.id).n;
+      if (count >= MAX_QUESTIONS) {
+        const err = new Error('This quiz is full.');
+        err.status = 400;
+        throw err;
+      }
+      const max = db.prepare(
+        'SELECT COALESCE(MAX(sort_order), -1) AS n FROM quiz_questions WHERE quiz_id = ?'
+      ).get(quiz.id).n;
+      db.prepare(`
+        INSERT INTO quiz_questions
+          (id, quiz_id, sort_order, submitted_by, question_type, question,
+           image_url, options_json, correct_index, fun_fact, audio_clip)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+      `).run(
+        id, quiz.id, max + 1, parsed.name, imageUrl ? 'photo' : 'text', parsed.question,
+        imageUrl, JSON.stringify(parsed.options), parsed.correctIndex, parsed.funFact,
+      );
+    });
+    insertQuestion();
     written = null;
     db.prepare("UPDATE events SET updated_at = datetime('now') WHERE id = ?").run(event.id);
 
@@ -607,7 +669,22 @@ app.post('/api/events/:slug/sessions/:id/answers', limitAnswers, (req, res) => {
     }
 
     const isCorrect = selectedIndex === question.correct_index;
-    const updated = gradeAnswerTx(session.id, questionId, selectedIndex, isCorrect);
+    let updated;
+    try {
+      updated = gradeAnswerTx(session.id, questionId, selectedIndex, isCorrect);
+    } catch (err) {
+      if (!err || !String(err.code || '').startsWith('SQLITE_CONSTRAINT')) throw err;
+      const again = db.prepare(
+        'SELECT is_correct FROM quiz_answers WHERE session_id = ? AND question_id = ?'
+      ).get(session.id, questionId);
+      updated = db.prepare('SELECT score, total_questions FROM quiz_sessions WHERE id = ?').get(session.id);
+      return res.json({
+        correct:        !!(again && again.is_correct),
+        correctIndex:   question.correct_index,
+        score:          updated.score,
+        totalQuestions: updated.total_questions,
+      });
+    }
     res.json({
       correct:        isCorrect,
       correctIndex:   question.correct_index,
@@ -685,7 +762,7 @@ app.get('/api/events/:slug/music', async (req, res) => {
     if (event.enable_music === 0) return res.json([]);
     const quiz = quizForEvent(event.id);
     const curated = listExistingMp3s(event.id, curatedPlaylistNames(quiz));
-    if (curated.length) return res.json(curated);
+    if (curated.length) return res.json(curated.map((url) => safePublicPath(url)).filter(Boolean));
 
     const uploaded = await files.listMedia(
       files.eventMediaDir('music', event.id),
@@ -697,7 +774,7 @@ app.get('/api/events/:slug/music', async (req, res) => {
     const tracks = (songs.length ? songs : uploaded)
       .slice()
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
-    res.json(tracks.map((file) => file.url));
+    res.json(tracks.map((file) => safePublicPath(file.url)).filter(Boolean));
   } catch (err) {
     console.error('GET music:', err);
     res.json([]);
@@ -711,7 +788,7 @@ app.get('/api/events/:slug/guestbook', (req, res) => {
     const event = findActiveEvent(req.params.slug);
     if (!event) return res.status(404).json({ error: 'Event not found.' });
     if (!event.enable_guestbook) return res.status(403).json({ error: 'Guest book is not enabled.' });
-    res.json({ entries: guestbook.serialize(guestbook.list(event.id)) });
+    res.json({ entries: guestbook.serialize(guestbook.list(event.id), event.id) });
   } catch (err) {
     console.error('GET guestbook:', err);
     res.status(500).json({ error: 'Unable to read guest book.' });
@@ -727,7 +804,7 @@ function hostGalleryItems(event) {
   const ecard = parseJson(quiz?.ecard_json, {});
   const photos = Array.isArray(ecard.photos) ? ecard.photos : [];
   return photos.filter((p) => p && p.src).map((p) => ({
-    src: p.src,
+    src: safePublicPath(p.src),
     caption: p.caption || '',
     name: '',
     guest: false,
@@ -737,17 +814,19 @@ function hostGalleryItems(event) {
 async function galleryPayload(event) {
   const guests = [];
   const seen = new Set();
+  const dir = files.eventMediaDir('image', event.id);
+  let onDisk = new Set();
+  if (dir) {
+    try {
+      const entries = await fsp.readdir(dir, { withFileTypes: true });
+      onDisk = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
+    } catch {
+      onDisk = new Set();
+    }
+  }
   for (const row of gallery.list(event.id)) {
     const name = files.safeFileName(row.filename);
-    if (!name || !files.IMAGE_RE.test(name)) continue;
-    const dir = files.eventMediaDir('image', event.id);
-    if (!dir) continue;
-    try {
-      const st = await fsp.stat(path.join(dir, name));
-      if (!st.isFile()) continue;
-    } catch {
-      continue;
-    }
+    if (!name || !files.IMAGE_RE.test(name) || !onDisk.has(name)) continue;
     const src = `/images/${event.id}/${encodeURIComponent(name)}`;
     seen.add(src);
     guests.push({
@@ -790,10 +869,12 @@ app.post('/api/events/:slug/gallery', limitGallery, async (req, res) => {
     const caption = typeof parsed.fields?.caption === 'string'
       ? parsed.fields.caption.trim().slice(0, 80)
       : '';
-    const ext = path.extname(parsed.filename).toLowerCase();
-    if (!files.IMAGE_EXTS.has(ext)) {
+    const claimed = path.extname(parsed.filename).toLowerCase();
+    const ext = files.acceptedUpload(parsed.buffer, 'media', claimed);
+    if (!ext) {
       return res.status(400).json({ error: 'Photos and videos must be jpg, png, gif, webp, mp4, or webm.' });
     }
+    parsed.filename = `${path.basename(parsed.filename, path.extname(parsed.filename))}${ext}`;
 
     const dir = files.eventMediaDir('image', event.id);
     if (!dir) return res.status(400).json({ error: 'Invalid event.' });
@@ -815,18 +896,8 @@ app.post('/api/events/:slug/gallery', limitGallery, async (req, res) => {
 
 const AVATAR_MAX_BYTES = 400 * 1024;
 
-function sniffImageExt(buf) {
-  if (!buf || buf.length < 12) return null;
-  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
-  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
-  const head = buf.subarray(0, 6).toString('ascii');
-  if (head === 'GIF87a' || head === 'GIF89a') return '.gif';
-  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp';
-  return null;
-}
-
 async function storeAvatarUpload(eventId, buffer) {
-  const ext = sniffImageExt(buffer);
+  const ext = files.sniffImageExt(buffer);
   if (!ext) {
     const err = new Error('Emoticon must be a png, jpg, gif, or webp.');
     err.status = 400;
@@ -866,13 +937,13 @@ app.post('/api/events/:slug/guestbook', limitGuestbook, async (req, res) => {
     } else {
       name = readPlayerName(req.body?.name);
       message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, GUESTBOOK_MSG_MAX) : '';
-      avatar = guestbook.cleanAvatar(req.body?.avatar);
+      avatar = guestbook.cleanAvatar(req.body?.avatar, event.id);
     }
     if (!name) return res.status(400).json({ error: 'Please enter your name.' });
     if (!message) return res.status(400).json({ error: 'Please write a short message.' });
 
     guestbook.add(uid(), event.id, name, message, avatar);
-    res.status(201).json({ entries: guestbook.serialize(guestbook.list(event.id)) });
+    res.status(201).json({ entries: guestbook.serialize(guestbook.list(event.id), event.id) });
   } catch (err) {
     const status = err.status || 500;
     if (status >= 500) console.error('POST guestbook:', err);
@@ -1006,14 +1077,29 @@ app.get('/', (_req, res) => res.redirect(302, '/admin'));
 // Catch-all API 404
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
 
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err.status || err.statusCode) || 500;
+  if (status >= 500) console.error(err);
+  if (err.type === 'entity.too.large' || status === 413) {
+    return res.status(413).json({ error: 'Request is too large.' });
+  }
+  if (status === 400) return res.status(400).json({ error: 'Request could not be read.' });
+  return res.status(500).json({ error: 'Something went wrong.' });
+});
+
+module.exports = app;
+
 // ── Boot ──────────────────────────────────────────────────────────────────────
 
-app.listen(PORT, () => {
-  console.log(`Event portal running → http://localhost:${PORT}`);
-  console.log(`  Admin dashboard    → http://localhost:${PORT}/admin`);
-  console.log(`  Public quiz        → http://localhost:${PORT}/e/<slug>`);
-  console.log(`  Build              → ${GIT_SHA}`);
-  if (!process.env.ADMIN_TOKEN || process.env.ADMIN_TOKEN.length < 8) {
-    console.warn('  ADMIN_TOKEN is not set — /admin login will be unavailable.');
-  }
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`Event portal running → http://localhost:${PORT}`);
+    console.log(`  Admin dashboard    → http://localhost:${PORT}/admin`);
+    console.log(`  Public quiz        → http://localhost:${PORT}/e/<slug>`);
+    console.log(`  Build              → ${GIT_SHA}`);
+    if (!process.env.ADMIN_TOKEN || process.env.ADMIN_TOKEN.length < 8) {
+      console.warn('  ADMIN_TOKEN is not set — /admin login will be unavailable.');
+    }
+  });
+}

@@ -73,12 +73,37 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  function safeAssetUrl(value) {
+    const s = String(value || '').trim();
+    if (!s || s.length > 240) return '';
+    if (/^[a-z][a-z0-9+.-]*:/i.test(s) || s.startsWith('//') || s.includes('\\')) return '';
+    let decoded = s;
+    try { decoded = decodeURIComponent(s); } catch { return ''; }
+    if (!decoded.startsWith('/images/') && !decoded.startsWith('/music/')) return '';
+    if (/[\r\n<>"']/.test(decoded)) return '';
+    const parts = decoded.split('/');
+    if (parts[0] !== '' || parts.length < 3) return '';
+    if (parts.slice(1).some((part) => part === '' || part === '.' || part === '..')) return '';
+    return s;
+  }
+
+  function safeColor(value) {
+    const s = String(value || '').trim();
+    if (/^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s;
+    if (/^rgba?\(\s*(?:\d{1,3}\s*,\s*){2}\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(s)) return s;
+    return '';
+  }
+
+  function reduceMotion() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+
   function showScreen(name) {
     Object.values(screens).forEach((s) => { if (s) s.classList.remove('active'); });
     if (screens[name]) screens[name].classList.add('active');
     const chrome = $('site-chrome');
     if (chrome) chrome.hidden = name === 'home';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
   }
 
   function eventLabel() {
@@ -146,9 +171,10 @@
     for (const [key, value] of Object.entries(theme)) {
       if (value == null || value === '') continue;
       const prop = map[key] || (String(key).startsWith('--') ? key : null);
-      if (prop) root.setProperty(prop, value);
+      const color = safeColor(value);
+      if (prop && color) root.setProperty(prop, color);
     }
-    const color = theme.primaryRed || theme['--primary-red'] || theme.accentOrange || theme['--accent-orange'];
+    const color = safeColor(theme.primaryRed || theme['--primary-red'] || theme.accentOrange || theme['--accent-orange']);
     if (color) {
       let meta = document.querySelector('meta[name="theme-color"]');
       if (!meta) {
@@ -222,6 +248,11 @@
     };
     if (Array.isArray(src)) src.forEach(add);
     else add(src);
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const safe = safeAssetUrl(list[i]);
+      if (safe) list[i] = safe;
+      else list.splice(i, 1);
+    }
     document.body.classList.toggle('has-page-bg', list.length > 0);
     if (!root || !layers[0] || !layers[1]) return;
     layers.forEach((el) => el.classList.remove('is-on'));
@@ -231,7 +262,8 @@
       return;
     }
     const paint = (el, url) => {
-      el.style.backgroundImage = 'url("' + url.replace(/"/g, '\\"') + '")';
+      const safe = safeAssetUrl(url);
+      el.style.backgroundImage = safe ? 'url("' + safe + '")' : '';
     };
     root.hidden = false;
     paint(layers[0], list[0]);
@@ -256,7 +288,10 @@
 
   function formatEventDate(value) {
     if (!value) return '';
-    const d = new Date(value);
+    const match = String(value).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    const d = match
+      ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+      : new Date(value);
     if (Number.isNaN(d.getTime())) return String(value);
     return d.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
   }
@@ -385,10 +420,11 @@
     $('welcome-subtitle').textContent = meta.subtitle       || '';
     $('welcome-message').textContent  = meta.welcomeMessage || '';
 
-    if (meta.heroImage) {
+    const heroSrc = safeAssetUrl(meta.heroImage);
+    if (heroSrc) {
       const hero = $('welcome-hero');
       if (hero) {
-        hero.src    = meta.heroImage;
+        hero.src    = heroSrc;
         hero.alt    = meta.honoree ? `Photo of ${meta.honoree}` : '';
         hero.hidden = false;
         hero.onerror = () => { hero.hidden = true; };
@@ -584,13 +620,15 @@
     const photos = ((state.config && state.config.ecard) || {}).photos;
     const list = Array.isArray(photos) ? photos.filter((p) => p && p.src).slice(0, 8) : [];
     const html = list.map((p, i) => {
-      const video = isVideoSrc(p.src);
-      const src = escHtml(p.src);
+      const src = safeAssetUrl(p.src);
+      if (!src) return '';
+      const video = isVideoSrc(src);
+      const safeSrc = escHtml(src);
       const cap = escHtml(p.caption || '');
       const media = video
-        ? `<video src="${src}" muted playsinline></video>`
-        : `<img src="${src}" alt="${cap}" />`;
-      return `<button type="button" class="home-polaroid home-pos-${i + 1}" style="--polaroid-scale:${polaroidScale(p.size)}" data-enlarge data-index="${i}" data-src="${src}" data-caption="${cap}" data-video="${video ? '1' : '0'}">${media}${cap ? `<span>${cap}</span>` : ''}</button>`;
+        ? `<video src="${safeSrc}" muted playsinline></video>`
+        : `<img src="${safeSrc}" alt="${cap}" />`;
+      return `<button type="button" class="home-polaroid home-pos-${i + 1}" style="--polaroid-scale:${polaroidScale(p.size)}" data-enlarge data-index="${i}" data-src="${safeSrc}" data-caption="${cap}" data-video="${video ? '1' : '0'}">${media}${cap ? `<span>${cap}</span>` : ''}</button>`;
     }).join('');
     host.innerHTML = html;
     screen.classList.toggle('has-polaroids', !!html);
@@ -719,6 +757,8 @@
       return;
     }
     if (errEl) errEl.hidden = true;
+    const btn = e.target?.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
     try {
       const data = await apiJson(REQUESTS_URL, {
         method: 'POST',
@@ -735,6 +775,8 @@
         errEl.textContent = err.message || 'Could not save that request.';
         errEl.hidden = false;
       }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -771,8 +813,9 @@
     }
     bank.innerHTML = list.map((q) => {
       const by = q.submittedBy ? `<strong>${escHtml(q.submittedBy)}</strong> ` : '';
-      const photo = q.image && !isVideoSrc(q.image)
-        ? `<img class="question-bank-photo" src="${escHtml(q.image)}" alt="" />`
+      const photoSrc = safeAssetUrl(q.image);
+      const photo = photoSrc && !isVideoSrc(photoSrc)
+        ? `<img class="question-bank-photo" src="${escHtml(photoSrc)}" alt="" loading="lazy" />`
         : '';
       return `<article class="question-bank-item">${photo}<span>${by}${escHtml(q.question || '')}</span></article>`;
     }).join('');
@@ -963,11 +1006,13 @@
       return;
     }
     grid.innerHTML = list.map((p, i) => {
-      const src = escHtml(p.src);
+      const raw = safeAssetUrl(p.src);
+      if (!raw) return '';
+      const src = escHtml(raw);
       const label = escHtml(p.caption || p.name || 'View larger');
-      const media = isVideoSrc(p.src)
-        ? `<video src="${src}" muted playsinline></video>`
-        : `<img src="${src}" alt="" />`;
+      const media = isVideoSrc(raw)
+        ? `<video src="${src}" muted playsinline preload="metadata"></video>`
+        : `<img src="${src}" alt="" loading="lazy" />`;
       return `<figure class="gallery-item">
         <button type="button" class="gallery-open" data-gallery-open="${i}" aria-label="${label}">${media}</button>
         ${galleryCaption(p)}
@@ -981,7 +1026,9 @@
       return [];
     }
     const data = await apiJson(GALLERY_URL);
-    state.galleryItems = Array.isArray(data.items) ? data.items : [];
+    state.galleryItems = (Array.isArray(data.items) ? data.items : [])
+      .map((item) => Object.assign({}, item, { src: safeAssetUrl(item && item.src) }))
+      .filter((item) => item.src);
     return state.galleryItems;
   }
 
@@ -1032,7 +1079,9 @@
     try {
       const data = await apiJson(GALLERY_URL, { method: 'POST', body });
       state.galleryName = name;
-      state.galleryItems = Array.isArray(data.items) ? data.items : [];
+      state.galleryItems = (Array.isArray(data.items) ? data.items : [])
+      .map((item) => Object.assign({}, item, { src: safeAssetUrl(item && item.src) }))
+      .filter((item) => item.src);
       $('gallery-caption').value = '';
       $('gallery-file').value = '';
       if (errEl) errEl.hidden = true;
@@ -1106,11 +1155,13 @@
     const bits = [item.name, item.caption].filter(Boolean);
     if (caption) caption.textContent = bits.join(' · ');
     resetLightboxZoom();
-    if (isVideoSrc(item.src)) {
+    const src = safeAssetUrl(item.src);
+    if (!src) return;
+    if (isVideoSrc(src)) {
       if (img) { img.hidden = true; img.removeAttribute('src'); }
       if (video) {
         video.hidden = false;
-        video.src = item.src;
+        video.src = src;
         video.play().catch(() => {});
       }
     } else {
@@ -1121,7 +1172,7 @@
       }
       if (img) {
         img.hidden = false;
-        img.src = item.src;
+        img.src = src;
         img.alt = item.caption || item.name || 'Photo';
       }
     }
@@ -1327,8 +1378,9 @@
   function avatarMarkup(avatar) {
     const value = String(avatar || '');
     if (!value) return '';
-    if (value.startsWith('/images/')) {
-      return `<img class="gb-avatar" src="${escHtml(value)}" alt="" />`;
+    const src = safeAssetUrl(value);
+    if (src) {
+      return `<img class="gb-avatar" src="${escHtml(src)}" alt="" />`;
     }
     return `<span class="gb-avatar" aria-hidden="true">${escHtml(value)}</span>`;
   }
@@ -1534,7 +1586,8 @@
     $('guestbook-lead').textContent = honoree
       ? `Leave a short note for ${honoree}.`
       : 'Leave a short note for the hosts.';
-    if (state.guestbookName) $('guestbook-name').value = state.guestbookName;
+    const remembered = state.guestbookName || rememberedName();
+    if (remembered && $('guestbook-name') && !$('guestbook-name').value) $('guestbook-name').value = remembered;
     showScreen('guestbook');
     const errEl = $('guestbook-error');
     if (errEl) errEl.hidden = true;
@@ -1570,11 +1623,13 @@
       return;
     }
     const file = state.guestbookAvatarFile;
+    const btn = e.target?.querySelector('button[type="submit"]');
     if (file && file.size > 400 * 1024) {
       errEl.textContent = 'Emoticon must be under 400 KB.';
       errEl.hidden = false;
       return;
     }
+    if (btn) btn.disabled = true;
     try {
       let data;
       if (file) {
@@ -1596,6 +1651,8 @@
     } catch (err) {
       errEl.textContent = err.message || 'Could not save your message.';
       errEl.hidden = false;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1625,6 +1682,8 @@
 
   // ── Quiz flow ──────────────────────────────────────────────────────
   async function startQuiz() {
+    const btn = $('name-form')?.querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
     try {
       const started = await apiJson(SESSIONS_URL, {
         method:  'POST',
@@ -1646,6 +1705,8 @@
     } catch (err) {
       $('name-error').textContent = err.message || 'Could not start the quiz.';
       $('name-error').hidden = false;
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
@@ -1678,15 +1739,16 @@
     state.grading       = false;
     showQuizError('');
     clearFunFacts();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
 
     $('progress-label').textContent = `Question ${state.current + 1} of ${total}`;
     $('progress-by').textContent    = q.submittedBy ? `Asked by ${q.submittedBy}` : '';
     $('progress-fill').style.width  = `${(state.current / total) * 100}%`;
 
     const img = $('question-image');
-    if (q.image) {
-      img.src = q.image; img.alt = q.question || ''; img.hidden = false;
+    const questionSrc = safeAssetUrl(q.image);
+    if (questionSrc) {
+      img.src = questionSrc; img.alt = q.question || ''; img.hidden = false;
       img.onerror = () => { img.hidden = true; };
     } else {
       img.hidden = true; img.removeAttribute('src');
@@ -1889,9 +1951,11 @@
   }
 
   function mp3TrackUrl(name) {
-    const value = String(name || '');
-    if (/^(https?:)?\//.test(value)) return value;
-    return '/music/' + encodeURIComponent(value);
+    const value = String(name || '').trim();
+    const direct = safeAssetUrl(value);
+    if (direct) return direct;
+    if (/^[A-Za-z0-9._-]{1,160}\.mp3$/i.test(value)) return '/music/' + encodeURIComponent(value);
+    return '';
   }
 
   function mp3Label(src) {
@@ -1915,8 +1979,7 @@
     }
     $('mp3-toggle')?.addEventListener('click', () => {
       mp3.open = !mp3.open;
-      $('mp3-panel').style.display = mp3.open ? 'block' : 'none';
-      $('mp3-chevron').textContent = mp3.open ? '▲' : '▼';
+      syncMp3Dock();
     });
     $('mp3-play')?.addEventListener('click', (e) => { e.stopPropagation(); toggleMp3(); });
     $('mp3-next')?.addEventListener('click', (e) => { e.stopPropagation(); startMp3(mp3.index + 1); });
@@ -1944,8 +2007,21 @@
     });
   }
 
+  function syncMp3Dock() {
+    const panel = $('mp3-panel');
+    const toggle = $('mp3-toggle');
+    const narrow = window.matchMedia('(max-width: 700px)').matches;
+    document.body.classList.toggle('mp3-dock', narrow);
+    document.body.classList.toggle('mp3-open', !!(narrow && mp3.open));
+    if (panel) panel.style.display = mp3.open ? 'block' : 'none';
+    if ($('mp3-chevron')) $('mp3-chevron').textContent = mp3.open ? '▲' : '▼';
+    if (toggle) toggle.setAttribute('aria-expanded', mp3.open ? 'true' : 'false');
+  }
+
   async function setupMp3Player() {
     bindMp3Controls();
+    if (window.matchMedia('(max-width: 700px)').matches) mp3.open = false;
+    syncMp3Dock();
     const player = $('mp3-player');
     if (!musicWanted()) {
       mp3.tracks = [];
@@ -1986,6 +2062,12 @@
     audio.pause();
     audio.volume = mp3.volume;
     const nextUrl = mp3.tracks[mp3.index].url;
+    if (!nextUrl) {
+      mp3.playing = false;
+      mp3.error = 'This song could not be played.';
+      updateMp3Label();
+      return;
+    }
     if (audio.getAttribute('src') !== nextUrl) audio.src = nextUrl;
     mp3.playing = true;
     updateMp3Label();
@@ -2065,14 +2147,16 @@
   window.playAudioTrack = function (src) {
     if (!src) return;
     const url      = mp3TrackUrl(src);
+    if (!url) return;
     const existing = mp3.tracks.findIndex((t) => t.url === url);
     if (existing >= 0) startMp3(existing);
     else { mp3.tracks.push({ name: src.replace(/\.mp3$/i, ''), url }); startMp3(mp3.tracks.length - 1); }
   };
 
   window.playSoundEffect = function (src) {
-    if (!src) return;
-    try { const fx = new Audio(mp3TrackUrl(src)); fx.volume = Math.min(1, mp3.volume + 0.3); fx.play().catch(() => {}); }
+    const url = mp3TrackUrl(src);
+    if (!url) return;
+    try { const fx = new Audio(url); fx.volume = Math.min(1, mp3.volume + 0.3); fx.play().catch(() => {}); }
     catch { /* ignore */ }
   };
 

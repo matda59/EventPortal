@@ -498,7 +498,7 @@
           <button class="btn btn-primary btn-sm" data-go="/admin/events/${esc(ev.id)}">Edit</button>
           <a class="btn btn-ghost btn-sm" href="/e/${esc(ev.slug)}" target="_blank" rel="noopener">Open quiz</a>
           <button class="btn btn-ghost btn-sm" type="button" data-copy="/e/${esc(ev.slug)}">Copy link</button>
-          <button class="btn btn-ghost btn-sm" type="button" data-qr="/e/${esc(ev.slug)}" data-qr-name="${esc(ev.name)}">QR</button>
+          <button class="btn btn-ghost btn-sm" type="button" data-qr-id="${esc(ev.id)}" data-qr-slug="${esc(ev.slug)}" data-qr-name="${esc(ev.name)}">QR</button>
           <button class="btn btn-ghost btn-sm" type="button" data-duplicate="${esc(ev.id)}">Duplicate</button>
           <button class="btn btn-ghost btn-sm" data-delete-event="${esc(ev.id)}" data-slug="${esc(ev.slug)}">Delete</button>
         </div>
@@ -530,9 +530,14 @@
         }
       });
     });
-    $app.querySelectorAll('[data-qr]').forEach((btn) => {
+    $app.querySelectorAll('[data-qr-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        showQrModal(location.origin + btn.getAttribute('data-qr'), btn.getAttribute('data-qr-name') || 'Event');
+        const slug = btn.getAttribute('data-qr-slug') || '';
+        showQrModal(
+          btn.getAttribute('data-qr-id'),
+          btn.getAttribute('data-qr-name') || 'Event',
+          location.origin + '/e/' + slug,
+        );
       });
     });
     $app.querySelectorAll('[data-duplicate]').forEach((btn) => {
@@ -562,17 +567,28 @@
     } catch (err) { toast(err.message, 'err'); }
   }
 
-  function qrImageUrl(text) {
-    return 'https://api.qrserver.com/v1/create-qr-code/?size=240x240&margin=8&data=' + encodeURIComponent(text);
-  }
-
-  function showQrModal(url, title) {
+  async function showQrModal(eventId, title, url) {
+    let qrSrc = '';
+    try {
+      const res = await fetch('/api/admin/events/' + encodeURIComponent(eventId) + '/qr.png', { credentials: 'same-origin' });
+      if (!res.ok) throw new Error('Could not build the QR code.');
+      const blob = await res.blob();
+      qrSrc = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Could not build the QR code.'));
+        reader.readAsDataURL(blob);
+      });
+    } catch (err) {
+      toast(err.message || 'Could not build the QR code.', 'err');
+      return;
+    }
     $modal.innerHTML = `
       <div class="modal-backdrop" data-close-modal>
-        <div class="modal qr-modal" role="dialog" aria-label="QR code">
+        <div class="modal qr-modal" role="dialog" aria-modal="true" aria-label="QR code">
           <h2>${esc(title)}</h2>
           <p class="hint">Guests scan this to open the event. Print it for the night.</p>
-          <img class="qr-img" src="${esc(qrImageUrl(url))}" alt="QR code for ${esc(url)}" width="240" height="240" />
+          <img class="qr-img" src="${esc(qrSrc)}" alt="QR code for ${esc(url)}" width="240" height="240" />
           <p class="qr-url"><code>${esc(url)}</code></p>
           <div class="row" style="justify-content:center;gap:8px;margin-top:14px">
             <button class="btn btn-primary" type="button" id="qr-print">Print</button>
@@ -595,7 +611,7 @@
       if (!w) { toast('Allow pop-ups to print', 'err'); return; }
       w.document.write(`<!DOCTYPE html><html><head><title>${esc(title)} QR</title>
         <style>body{font-family:Segoe UI,sans-serif;text-align:center;padding:32px} img{width:280px;height:280px} code{font-size:13px}</style>
-        </head><body><h1>${esc(title)}</h1><img src="${esc(qrImageUrl(url))}" alt="QR"><p><code>${esc(url)}</code></p></body></html>`);
+        </head><body><h1>${esc(title)}</h1><img src="${esc(qrSrc)}" alt="QR"><p><code>${esc(url)}</code></p></body></html>`);
       w.document.close();
       w.focus();
       setTimeout(() => w.print(), 400);
@@ -1291,7 +1307,7 @@
     document.getElementById('editor-qr')?.addEventListener('click', () => {
       const ev = state.detail && state.detail.event;
       if (!ev || !ev.slug) return;
-      showQrModal(location.origin + '/e/' + ev.slug, ev.name || 'Event');
+      showQrModal(ev.id, ev.name || 'Event', location.origin + '/e/' + ev.slug);
     });
     document.getElementById('editor-dup')?.addEventListener('click', () => {
       if (state.eventId) duplicateEvent(state.eventId);

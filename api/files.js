@@ -10,7 +10,9 @@ const path = require('path');
 const fs = require('fs');
 const fsp = require('fs/promises');
 
-const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const PUBLIC_DIR = process.env.PORTAL_PUBLIC_DIR
+  ? path.resolve(process.env.PORTAL_PUBLIC_DIR)
+  : path.join(__dirname, '..', 'public');
 const IMAGES_DIR = path.join(PUBLIC_DIR, 'images');
 const MUSIC_DIR = path.join(PUBLIC_DIR, 'music');
 const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.mp4', '.webm']);
@@ -100,8 +102,52 @@ function resolveMp3Url(eventId, value) {
 }
 
 function presentClip(eventId, value) {
-  if (value == null || value === '') return value ?? null;
-  return resolveMp3Url(eventId, value) || value;
+  if (value == null || value === '') return null;
+  return resolveMp3Url(eventId, value);
+}
+
+function sniffImageExt(buf) {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return '.png';
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return '.jpg';
+  const head = buf.subarray(0, 6).toString('ascii');
+  if (head === 'GIF87a' || head === 'GIF89a') return '.gif';
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return '.webp';
+  return null;
+}
+
+function sniffMediaExt(buf) {
+  const image = sniffImageExt(buf);
+  if (image) return image;
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return '.webm';
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return '.mp4';
+  return null;
+}
+
+function isMp3(buf) {
+  if (!buf || buf.length < 4) return false;
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return true;
+  return buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0;
+}
+
+function acceptedUpload(buffer, kind, claimedExt) {
+  const claimed = String(claimedExt || '').toLowerCase();
+  if (kind === 'music') {
+    if (claimed !== '.mp3' || !isMp3(buffer)) return null;
+    return '.mp3';
+  }
+  const sniffed = sniffMediaExt(buffer);
+  if (!sniffed) return null;
+  const images = new Set(['.png', '.jpg', '.gif', '.webp']);
+  const videos = new Set(['.mp4', '.webm']);
+  const allowed = kind === 'image' ? images : new Set([...images, ...videos]);
+  if (!allowed.has(sniffed)) return null;
+  const claimedOk = sniffed === '.jpg'
+    ? (claimed === '.jpg' || claimed === '.jpeg')
+    : claimed === sniffed;
+  if (!claimedOk) return null;
+  return sniffed;
 }
 
 function legacyImageName(url) {
@@ -111,17 +157,22 @@ function legacyImageName(url) {
   catch { return m[1]; }
 }
 
+function copyTree(src, dest) {
+  const st = fs.statSync(src);
+  if (st.isDirectory()) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const name of fs.readdirSync(src)) copyTree(path.join(src, name), path.join(dest, name));
+    return;
+  }
+  if (st.isFile()) fs.copyFileSync(src, dest);
+}
+
 function copyEventMedia(fromId, toId) {
   for (const kind of ['image', 'music']) {
     const src = eventMediaDir(kind, fromId);
     const dest = eventMediaDir(kind, toId);
     if (!src || !dest || !fs.existsSync(src)) continue;
-    fs.mkdirSync(dest, { recursive: true });
-    for (const name of fs.readdirSync(src)) {
-      const from = path.join(src, name);
-      if (!fileExists(from)) continue;
-      fs.copyFileSync(from, path.join(dest, name));
-    }
+    copyTree(src, dest);
   }
 }
 
@@ -253,6 +304,10 @@ module.exports = {
   listMedia,
   resolveMp3Url,
   presentClip,
+  sniffImageExt,
+  sniffMediaExt,
+  isMp3,
+  acceptedUpload,
   legacyImageName,
   copyEventMedia,
   retargetImageUrl,

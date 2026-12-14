@@ -12,12 +12,17 @@ const AVATAR_CHOICES = Object.freeze([
   '🐶', '🐱', '🦊', '🐼',
 ]);
 
-function cleanAvatar(value) {
+function cleanAvatar(value, eventId) {
   const avatar = String(value || '').trim();
   if (!avatar) return '';
   if (AVATAR_CHOICES.includes(avatar)) return avatar;
-  if (/^\/images\/[A-Za-z0-9_-]{2,80}\/avatars\/[A-Za-z0-9._-]{1,80}$/.test(avatar)) return avatar;
-  return '';
+  const id = String(eventId || '');
+  if (!/^[A-Za-z0-9_-]{2,80}$/.test(id)) return '';
+  const prefix = `/images/${id}/avatars/`;
+  if (!avatar.startsWith(prefix)) return '';
+  const name = avatar.slice(prefix.length);
+  if (!/^[A-Za-z0-9._-]{1,80}$/.test(name)) return '';
+  return avatar;
 }
 let ready = false;
 
@@ -104,7 +109,7 @@ function rebuild() {
       const message = pick(row, ['message', 'note', 'body', 'text']);
       if (!eventId || !name || !message) continue;
       const id = pick(row, ['id']) || crypto.randomBytes(10).toString('hex');
-      ins.run(id, eventId, name, message, pick(row, ['created_at']), cleanAvatar(pick(row, ['avatar'])));
+      ins.run(id, eventId, name, message, pick(row, ['created_at']), cleanAvatar(pick(row, ['avatar']), eventId));
     }
   });
   tx();
@@ -146,7 +151,7 @@ function ensure() {
 
 function isRepairable(err) {
   const msg = String(err && err.message || '');
-  return /no such (table|column)|no column named|constraint failed|datatype mismatch|foreign key|non-constant default/i.test(msg);
+  return /no such (table|column)|no column named|datatype mismatch|non-constant default/i.test(msg);
 }
 
 function list(eventId) {
@@ -172,7 +177,7 @@ function insertEntry(id, eventId, name, message, avatar) {
   db.prepare(`
     INSERT INTO guestbook_entries (id, event_id, guest_name, message, created_at, avatar)
     VALUES (?, ?, ?, ?, datetime('now'), ?)
-  `).run(id, eventId, name, message, cleanAvatar(avatar));
+  `).run(id, eventId, name, message, cleanAvatar(avatar, eventId));
 }
 
 function add(id, eventId, name, message, avatar) {
@@ -199,13 +204,13 @@ function removeForEvent(eventId) {
   return db.prepare('DELETE FROM guestbook_entries WHERE event_id = ?').run(eventId);
 }
 
-function serialize(rows) {
+function serialize(rows, eventId) {
   return rows.map((r) => ({
     id: r.id,
     name: r.guest_name || '',
     message: r.message || '',
     createdAt: r.created_at || null,
-    avatar: cleanAvatar(r.avatar),
+    avatar: cleanAvatar(r.avatar, eventId),
   }));
 }
 
