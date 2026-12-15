@@ -149,6 +149,7 @@
     eventId: null,
     tab: 'event',
     events: [],
+    eventsLoaded: false,
     detail: null,
     media: { images: [], music: [] },
     staged: [],
@@ -343,7 +344,7 @@
         </div>
         <div class="polaroid-toolbar">
           <button type="button" class="btn btn-ghost btn-sm" id="add-polaroid" ${photos.length >= MAX_POLAROIDS ? 'disabled' : ''}>Add polaroid</button>
-          <span class="hint">${photos.length} of ${MAX_POLAROIDS}. Click a frame to add a photo. Backgrounds fade through on a loop.</span>
+          <span class="hint">${photos.length} of ${MAX_POLAROIDS}. Click a frame to add a photo. A caption without a photo stays here and is not shown to guests. Backgrounds fade through on a loop.</span>
         </div>
       </div>`;
   }
@@ -361,7 +362,7 @@
     try { data = await res.json(); } catch { data = null; }
     if (res.status === 401) {
       state.authed = false;
-      if (path !== '/session' && path !== '/login') render();
+      if (path !== '/session' && path !== '/login') showSessionExpired();
     }
     if (!res.ok) {
       const err = new Error((data && data.error) || `Request failed (${res.status})`);
@@ -369,6 +370,57 @@
       throw err;
     }
     return data;
+  }
+
+  function showSessionExpired() {
+    if (document.getElementById('session-expired')) return;
+    $modal.innerHTML = `
+      <div class="modal-backdrop" id="session-expired">
+        <div class="modal" role="dialog" aria-modal="true" aria-labelledby="session-expired-title">
+          <h2 id="session-expired-title">Sign in again</h2>
+          <p class="hint">Your admin session ended. Sign in to keep this page. Nothing here is cleared until you do.</p>
+          <form id="relogin-form">
+            <label for="relogin-token">Admin token</label>
+            <input id="relogin-token" type="password" autocomplete="current-password" required minlength="8" />
+            <p id="relogin-error" class="login-error" role="alert" hidden></p>
+            <div class="row" style="margin-top:14px">
+              <button class="btn btn-primary" type="submit">Sign in</button>
+            </div>
+          </form>
+        </div>
+      </div>`;
+    const input = document.getElementById('relogin-token');
+    input?.focus();
+    document.getElementById('relogin-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById('relogin-error');
+      if (errEl) errEl.hidden = true;
+      try {
+        const res = await fetch('/api/admin/login', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: input ? input.value : '' }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error((data && data.error) || 'Could not sign in.');
+        state.authed = true;
+        $modal.innerHTML = '';
+        toast('Signed in again');
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err.message;
+          errEl.hidden = false;
+        }
+        input?.setAttribute('aria-invalid', 'true');
+        input?.focus();
+      }
+    });
+  }
+
+  const STATUS_LABELS = { draft: 'Draft', active: 'Live', ended: 'Ended' };
+  function statusLabel(status) {
+    return STATUS_LABELS[status] || status || 'Draft';
   }
 
   function slugify(name) {
@@ -449,15 +501,19 @@
           <h1>Admin sign in</h1>
           <p>Enter the <code>ADMIN_TOKEN</code> set on the server. Public quizzes at <code>/e/:slug</code> stay open.</p>
           <label for="admin-token">Admin token</label>
-          <input id="admin-token" class="text-input" type="password" autocomplete="current-password" required minlength="8" />
-          <p id="login-error" class="login-error" hidden></p>
+          <input id="admin-token" class="text-input" type="password" autocomplete="current-password" required minlength="8" aria-describedby="login-error" />
+          <p id="login-error" class="login-error" role="alert" hidden></p>
           <button class="btn btn-primary" type="submit" style="width:100%;margin-top:18px">Sign in</button>
         </form>
       </div>`;
     document.getElementById('login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const errEl = document.getElementById('login-error');
+      const input = document.getElementById('admin-token');
+      const btn = e.target.querySelector('button[type="submit"]');
       errEl.hidden = true;
+      input?.removeAttribute('aria-invalid');
+      if (btn) btn.disabled = true;
       try {
         await api('/login', { method: 'POST', body: JSON.stringify({ token: val('admin-token') }) });
         state.authed = true;
@@ -467,31 +523,42 @@
       } catch (err) {
         errEl.textContent = err.message;
         errEl.hidden = false;
+        input?.setAttribute('aria-invalid', 'true');
+        input?.focus();
+        if (btn) btn.disabled = false;
       }
     });
   }
 
   // ── Events list ────────────────────────────────────────────────────
+  function flagChip(on, label) {
+    return `<span class="flag ${on ? 'is-on' : 'is-off'}">${esc(label)}</span>`;
+  }
+
   function renderEvents() {
-    const cards = state.events.length ? state.events.map((ev) => `
+    const cards = !state.eventsLoaded
+      ? '<p class="empty">Loading events…</p>'
+      : (state.events.length ? state.events.map((ev) => `
       <article class="card">
         <div class="row" style="justify-content:space-between">
           <h2>${esc(ev.headerEmoji || '')} ${esc(ev.name)}</h2>
-          <span class="pill pill-${esc(ev.status)}">${esc(ev.status)}</span>
+          <span class="pill pill-${esc(ev.status)}">${esc(statusLabel(ev.status))}</span>
         </div>
         <p class="meta" style="margin-top:6px">
           <a href="/e/${esc(ev.slug)}" target="_blank" rel="noopener">/e/${esc(ev.slug)}</a>
           · ${esc(ev.occasionType || 'Occasion')}
           ${ev.eventDate ? ' · ' + esc(ev.eventDate) : ''}
         </p>
-        <p class="meta" style="margin-top:8px">
-          ${ev.enableQuiz ? 'Quiz on' : 'Quiz off'}
-          · ${ev.enableGallery !== false ? 'Photos on' : 'Photos off'}
-          · ${ev.enableMusic !== false ? 'Music on' : 'Music off'}
-          · ${ev.enableLeaderboard ? 'Hall of Fame on' : 'Hall of Fame off'}
-          · ${ev.enableGuestbook ? 'Guest book on' : 'Guest book off'}
-          · ${ev.enableRsvp !== false ? 'RSVP on' : 'RSVP off'}
-          · ${ev.questionCount || 0} question${ev.questionCount === 1 ? '' : 's'}
+        <p class="flag-row">
+          ${flagChip(ev.enableQuiz, 'Quiz')}
+          ${flagChip(ev.enableGallery !== false, 'Photos')}
+          ${flagChip(ev.enableMusic !== false, 'Music')}
+          ${flagChip(ev.enableLeaderboard, 'Hall of Fame')}
+          ${flagChip(!!ev.enableGuestbook, 'Guest book')}
+          ${flagChip(ev.enableRsvp !== false, 'RSVP')}
+        </p>
+        <p class="meta">
+          ${ev.questionCount || 0} question${ev.questionCount === 1 ? '' : 's'}
           · ${ev.scoreCount || 0} score${ev.scoreCount === 1 ? '' : 's'}
         </p>
         <div class="card-actions">
@@ -502,7 +569,7 @@
           <button class="btn btn-ghost btn-sm" type="button" data-duplicate="${esc(ev.id)}">Duplicate</button>
           <button class="btn btn-ghost btn-sm" data-delete-event="${esc(ev.id)}" data-slug="${esc(ev.slug)}">Delete</button>
         </div>
-      </article>`).join('') : '<p class="empty">No events yet. Create one to get a public quiz at /e/your-slug.</p>';
+      </article>`).join('') : '<p class="empty">No events yet. Create one to get a public quiz at /e/your-slug.</p>');
 
     $app.innerHTML = `
       <div class="shell">
@@ -560,6 +627,10 @@
   }
 
   async function duplicateEvent(id) {
+    const ev = state.events.find((item) => item.id === id)
+      || (state.detail && state.detail.event && state.detail.event.id === id ? state.detail.event : null);
+    const name = (ev && ev.name) || 'this event';
+    if (!confirm(`Copy “${name}” as a new draft? Scores are not copied.`)) return;
     try {
       const created = await api('/events/' + id + '/duplicate', { method: 'POST' });
       toast('Copied as a draft — edit before going live');
@@ -593,15 +664,24 @@
           <div class="row" style="justify-content:center;gap:8px;margin-top:14px">
             <button class="btn btn-primary" type="button" id="qr-print">Print</button>
             <button class="btn btn-ghost" type="button" id="qr-copy">Copy link</button>
-            <button class="btn btn-ghost" type="button" data-close-modal>Close</button>
+            <button class="btn btn-ghost" type="button" id="qr-close" data-close-modal>Close</button>
           </div>
         </div>
       </div>`;
+    const closeQr = () => {
+      document.removeEventListener('keydown', onQrKey);
+      $modal.innerHTML = '';
+    };
+    function onQrKey(e) {
+      if (e.key === 'Escape') closeQr();
+    }
+    document.addEventListener('keydown', onQrKey);
     $modal.querySelectorAll('[data-close-modal]').forEach((el) => {
       el.addEventListener('click', (e) => {
-        if (e.target === el) $modal.innerHTML = '';
+        if (e.target === el) closeQr();
       });
     });
+    document.getElementById('qr-close')?.focus();
     document.getElementById('qr-copy')?.addEventListener('click', async () => {
       try { await navigator.clipboard.writeText(url); toast('Copied guest link'); }
       catch { toast(url); }
@@ -722,19 +802,19 @@
           <label for="ev-status">Status</label>
           <select id="ev-status">
             ${['draft', 'active', 'ended'].map((s) =>
-              `<option value="${s}" ${ev.status === s ? 'selected' : ''}>${s}</option>`).join('')}
+              `<option value="${s}" ${ev.status === s ? 'selected' : ''}>${esc(statusLabel(s))}</option>`).join('')}
           </select>
         </div>
         <div class="field span-2">
           <label>Header emoji</label>
           <p class="hint">Shown next to the event name. Tap one below — you do not type it.</p>
           <input type="hidden" id="ev-emoji" value="${esc(ev.headerEmoji || '🎉')}" />
-          <div class="emoji-grid" id="emoji-grid" role="listbox" aria-label="Header emoji">
+          <div class="emoji-grid" id="emoji-grid" role="group" aria-label="Header emoji">
             ${HEADER_EMOJIS.map((em) =>
               `<button type="button" class="emoji-pick ${(ev.headerEmoji || '🎉') === em ? 'selected' : ''}" data-emoji="${esc(em)}" aria-pressed="${(ev.headerEmoji || '🎉') === em ? 'true' : 'false'}">${em}</button>`).join('')}
           </div>
         </div>
-        <p class="hint span-2">draft tells guests the event is not activated yet. active is live at /e/slug. ended shows “this event has ended”.</p>
+        <p class="hint span-2">Draft tells guests the event is not activated yet. Live is open at /e/slug. Ended shows “this event has ended”.</p>
         <div class="span-2">
           <h2 class="section-title">Guest features</h2>
           <p class="hint">Turn on what guests can open from the event home page.</p>
@@ -897,10 +977,10 @@
     return `
       <div class="card" data-tier="${i}" style="margin-bottom:10px">
         <div class="form-grid">
-          <div class="field"><label>Min %</label><input type="number" min="0" max="100" class="tier-min" value="${esc(t.minPercent)}" /></div>
-          <div class="field"><label>Max %</label><input type="number" min="0" max="100" class="tier-max" value="${esc(t.maxPercent)}" /></div>
-          <div class="field span-2"><label>Title</label><input class="tier-title" value="${esc(t.title || '')}" /></div>
-          <div class="field span-2"><label>Message</label><input class="tier-message" value="${esc(t.message || '')}" /></div>
+          <div class="field"><label for="tier-min-${i}">Min %</label><input id="tier-min-${i}" type="number" min="0" max="100" class="tier-min" value="${esc(t.minPercent)}" /></div>
+          <div class="field"><label for="tier-max-${i}">Max %</label><input id="tier-max-${i}" type="number" min="0" max="100" class="tier-max" value="${esc(t.maxPercent)}" /></div>
+          <div class="field span-2"><label for="tier-title-${i}">Title</label><input id="tier-title-${i}" class="tier-title" value="${esc(t.title || '')}" /></div>
+          <div class="field span-2"><label for="tier-message-${i}">Message</label><input id="tier-message-${i}" class="tier-message" value="${esc(t.message || '')}" /></div>
         </div>
         <button class="btn btn-ghost btn-sm" type="button" data-remove-tier style="margin-top:10px">Remove</button>
       </div>`;
@@ -1093,7 +1173,10 @@
   async function loadRequests() {
     try {
       const data = await api('/events/' + state.eventId + '/requests');
-      if (state.detail) state.detail.requests = data;
+      if (state.detail) {
+        state.detail.requests = data;
+        if (state.detail.event) state.detail.event.requestCount = data.count;
+      }
     } catch (err) {
       toast(err.message, 'err');
       if (state.detail) state.detail.requests = { count: 0, requests: [] };
@@ -1103,7 +1186,10 @@
   async function loadRsvp() {
     try {
       const data = await api('/events/' + state.eventId + '/rsvp');
-      if (state.detail) state.detail.rsvp = data;
+      if (state.detail) {
+        state.detail.rsvp = data;
+        if (state.detail.event && data.summary) state.detail.event.rsvpComing = data.summary.coming || 0;
+      }
     } catch (err) {
       toast(err.message, 'err');
       if (state.detail) state.detail.rsvp = { count: 0, summary: { yes: 0, no: 0, maybe: 0, coming: 0 }, entries: [] };
@@ -1129,7 +1215,8 @@
     const lines = ['Name,Score,Total,Percent,Submitted'];
     for (const s of rows) {
       const name = String(s.name || '').replace(/"/g, '""');
-      lines.push(`"${name}",${s.score},${s.totalQuestions},${s.percent}%,${s.createdAt || ''}`);
+      const when = String(s.createdAt || '').replace(/"/g, '""');
+      lines.push(`"${name}",${s.score},${s.totalQuestions},${s.percent},"${when}"`);
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
@@ -1160,8 +1247,8 @@
         <button class="tab ${state.tab === 'quiz' ? 'active' : ''}" data-tab="quiz">Quiz</button>
         <button class="tab ${state.tab === 'questions' ? 'active' : ''}" data-tab="questions">Questions (${(detail.questions || []).length})</button>
         <button class="tab ${state.tab === 'guestbook' ? 'active' : ''}" data-tab="guestbook">Guest book (${ev.guestbookCount || (detail.guestbook && detail.guestbook.count) || 0})</button>
-        <button class="tab ${state.tab === 'rsvp' ? 'active' : ''}" data-tab="rsvp">RSVPs (${(detail.rsvp && detail.rsvp.summary && detail.rsvp.summary.coming) || 0} coming)</button>
-        <button class="tab ${state.tab === 'requests' ? 'active' : ''}" data-tab="requests">Song requests</button>
+        <button class="tab ${state.tab === 'rsvp' ? 'active' : ''}" data-tab="rsvp">RSVPs (${ev.rsvpComing || (detail.rsvp && detail.rsvp.summary && detail.rsvp.summary.coming) || 0} coming)</button>
+        <button class="tab ${state.tab === 'requests' ? 'active' : ''}" data-tab="requests">Song requests (${ev.requestCount || (detail.requests && detail.requests.count) || (detail.requests && detail.requests.requests && detail.requests.requests.length) || 0})</button>
         <button class="tab ${state.tab === 'media' ? 'active' : ''}" data-tab="media">Media</button>
         <button class="tab ${state.tab === 'scores' ? 'active' : ''}" data-tab="scores">Scores (${ev.scoreCount || (detail.scores && detail.scores.count) || 0})</button>
       </div>`;
@@ -1694,7 +1781,15 @@
   }
 
   async function saveEvent(isNew) {
+    if (state.busy) return;
     const startedNew = isNew || !state.eventId || state.eventId === 'new';
+    const saveBtn = document.getElementById('save-event');
+    const idleLabel = saveBtn ? saveBtn.textContent : '';
+    state.busy = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = startedNew ? 'Creating…' : 'Saving…';
+    }
     const occasionSel = val('ev-occasion');
     let payload = {
       name: val('ev-name'),
@@ -1755,11 +1850,29 @@
       }
     } catch (err) {
       toast(err.message, 'err');
-      if (startedNew && state.eventId && state.eventId !== 'new') renderEditor();
+      if (startedNew && state.eventId && state.eventId !== 'new') {
+        const path = '/admin/events/' + state.eventId;
+        if (location.pathname !== path) history.replaceState(null, '', path);
+        parseRoute();
+        renderEditor();
+      }
+    } finally {
+      state.busy = false;
+      if (saveBtn && saveBtn.isConnected) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = idleLabel;
+      }
     }
   }
 
   async function saveQuizCopy() {
+    if (state.busy) return;
+    const saveBtn = document.getElementById('save-quiz');
+    state.busy = true;
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+    }
     const existing = (state.detail && state.detail.quiz) || {};
     const ecard = existing.ecard || {};
     const payload = {
@@ -1789,6 +1902,13 @@
       state.detail.quiz = data.quiz;
       toast('Quiz saved');
     } catch (err) { toast(err.message, 'err'); }
+    finally {
+      state.busy = false;
+      if (saveBtn && saveBtn.isConnected) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save quiz';
+      }
+    }
   }
 
   function readQuestionCard(card) {
@@ -1796,9 +1916,13 @@
     const filled = [];
     const radios = Array.from(card.querySelectorAll('input[type="radio"]'));
     let correctIndex = 0;
+    let marked = false;
     opts.forEach((opt, i) => {
       if (!opt) return;
-      if (radios[i] && radios[i].checked) correctIndex = filled.length;
+      if (radios[i] && radios[i].checked) {
+        correctIndex = filled.length;
+        marked = true;
+      }
       filled.push(opt);
     });
     return {
@@ -1810,20 +1934,29 @@
       audioClip: card.querySelector('.q-audio').value,
       options: filled,
       correctIndex,
+      marked,
     };
   }
 
   function bindQuestionCard(card) {
     card.querySelector('[data-save-q]').addEventListener('click', async () => {
+      const body = readQuestionCard(card);
+      if (!body.marked) {
+        toast('Mark which answer is correct.', 'err');
+        return;
+      }
+      const btn = card.querySelector('[data-save-q]');
+      if (btn) btn.disabled = true;
       try {
         const data = await api('/questions/' + card.getAttribute('data-qid'), {
           method: 'PUT',
-          body: JSON.stringify(readQuestionCard(card)),
+          body: JSON.stringify(body),
         });
         const idx = state.detail.questions.findIndex((q) => q.id === data.question.id);
         if (idx >= 0) state.detail.questions[idx] = data.question;
         toast('Question saved');
       } catch (err) { toast(err.message, 'err'); }
+      finally { if (btn && btn.isConnected) btn.disabled = false; }
     });
     card.querySelector('[data-del-q]').addEventListener('click', async () => {
       if (!confirm('Delete this question?')) return;
@@ -1856,7 +1989,13 @@
       btn.onclick = () => {
         const rows = card.querySelectorAll('.opt-row');
         if (rows.length <= 2) return;
-        btn.closest('.opt-row').remove();
+        const row = btn.closest('.opt-row');
+        const wasChecked = row.querySelector('input[type="radio"]')?.checked;
+        row.remove();
+        if (wasChecked) {
+          const first = card.querySelector('input[type="radio"]');
+          if (first) first.checked = true;
+        }
       };
     });
   }
@@ -2027,10 +2166,11 @@
   }
 
   function openPicker(kind, onPick) {
+    if (openPicker._onKey) document.removeEventListener('keydown', openPicker._onKey);
     const items = kind === 'music' ? state.media.music : state.media.images;
     $modal.innerHTML = `
       <div class="modal-backdrop">
-        <div class="modal">
+        <div class="modal" role="dialog" aria-modal="true" aria-label="${kind === 'music' ? 'Choose an MP3' : 'Choose a photo'}">
           <div class="page-head">
             <h2>Choose ${kind === 'music' ? 'an MP3' : 'a photo'}</h2>
             <button class="btn btn-ghost btn-sm" type="button" id="close-modal">Close</button>
@@ -2046,12 +2186,23 @@
           </div>
         </div>
       </div>`;
-    document.getElementById('close-modal').onclick = () => { $modal.innerHTML = ''; };
+    const closePicker = () => {
+      document.removeEventListener('keydown', onPickerKey);
+      openPicker._onKey = null;
+      $modal.innerHTML = '';
+    };
+    function onPickerKey(e) {
+      if (e.key === 'Escape') closePicker();
+    }
+    openPicker._onKey = onPickerKey;
+    document.addEventListener('keydown', onPickerKey);
+    document.getElementById('close-modal').onclick = closePicker;
+    document.getElementById('close-modal').focus();
     $modal.querySelector('.modal-backdrop').addEventListener('click', (e) => {
-      if (e.target.classList.contains('modal-backdrop')) $modal.innerHTML = '';
+      if (e.target.classList.contains('modal-backdrop')) closePicker();
     });
     $modal.querySelectorAll('[data-url]').forEach((btn) => {
-      btn.addEventListener('click', () => { onPick(btn.getAttribute('data-url')); $modal.innerHTML = ''; });
+      btn.addEventListener('click', () => { onPick(btn.getAttribute('data-url')); closePicker(); });
     });
     const zone = $modal.querySelector('.drop');
     const k = zone.getAttribute('data-kind');
@@ -2062,10 +2213,11 @@
         const picked = kind === 'music' ? (data && data.name) : (data && data.url);
         if (picked) {
           onPick(picked);
-          $modal.innerHTML = '';
+          closePicker();
           return;
         }
       } catch (err) { toast(err.message, 'err'); return; }
+      document.removeEventListener('keydown', onPickerKey);
       openPicker(kind, onPick);
     }
     zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('over'); });
@@ -2089,6 +2241,7 @@
     if (logout) logout.addEventListener('click', async () => {
       try { await api('/logout', { method: 'POST' }); } catch { /* ignore */ }
       state.authed = false;
+      state.eventsLoaded = false;
       render();
     });
   }
@@ -2124,6 +2277,7 @@
     try {
       if (state.view === 'events') {
         state.events = await api('/events');
+        state.eventsLoaded = true;
         renderEvents();
       } else if (state.view === 'editor' && state.eventId !== 'new') {
         $app.innerHTML = `<div class="shell">${nav('events')}<main class="content"><p class="meta">Loading event…</p></main></div>`;
@@ -2138,6 +2292,10 @@
       }
     } catch (err) {
       toast(err.message, 'err');
+      if (state.view === 'events') {
+        state.eventsLoaded = true;
+        renderEvents();
+      }
       if (err.status === 404) go('/admin');
     }
   }

@@ -44,8 +44,8 @@ function serialize(row, { includeNote = false } = {}) {
 }
 
 function publicPayload(eventId) {
-  const rows = list(eventId).filter((row) => row.status !== 'no');
   const all = list(eventId);
+  const rows = all.filter((row) => row.status !== 'no');
   return {
     summary: summary(all),
     entries: rows.map((row) => serialize(row)),

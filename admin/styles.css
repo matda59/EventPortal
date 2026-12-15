@@ -4,7 +4,7 @@
   --sidebar: #0f172a;
   --sidebar-2: #1e293b;
   --text: #0f172a;
-  --muted: #64748b;
+  --muted: #475569;
   --line: #e2e8f0;
   --accent: #4f46e5;
   --accent-hover: #4338ca;
@@ -55,9 +55,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .login-card p { color: var(--muted); margin-bottom: 22px; line-height: 1.5; }
 .login-card input {
   width: 100%;
-  padding: 10px 12px;
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
+  font-size: 16px;
+  min-height: 44px;
 }
 .login-card label { display: block; font-weight: 650; margin-bottom: 8px; font-size: 0.92rem; }
 .login-error { color: var(--danger); font-weight: 600; font-size: 0.9rem; margin: 10px 0 0; }
@@ -116,6 +118,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   background: var(--surface);
 }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn:active:not(:disabled) { transform: translateY(1px); filter: brightness(0.96); }
 .btn-primary { background: var(--accent); color: #fff; }
 .btn-primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn-ghost { background: transparent; border-color: var(--line); }
@@ -148,7 +151,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .pill-active { background: var(--ok-bg); color: var(--ok); }
 .pill-draft { background: var(--warn-bg); color: var(--warn); }
-.pill-ended { background: #e2e8f0; color: #475569; }
+.pill-ended { background: #e2e8f0; color: #334155; }
+.flag-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 8px; }
+.flag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: #f1f5f9;
+  color: #64748b;
+}
+.flag.is-on { background: var(--ok-bg); color: var(--ok); }
+.flag.is-off { background: #f1f5f9; color: #475569; }
 
 .form-grid {
   display: grid;
@@ -275,15 +292,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .bg-thumb button {
   position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 16px;
-  height: 16px;
+  top: -8px;
+  right: -8px;
+  width: 28px;
+  height: 28px;
   border: 0;
   border-radius: 50%;
   background: #0f172a;
   color: #fff;
-  font-size: 11px;
+  font-size: 16px;
   line-height: 1;
   cursor: pointer;
 }
@@ -297,7 +314,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   transform: rotate(var(--rot, 0deg));
   z-index: 2;
 }
-.intro-preview-edit .polaroid-edit:hover { z-index: 6; }
+.intro-preview-edit .polaroid-edit:hover,
+.intro-preview-edit .polaroid-edit:focus-within { z-index: 6; }
 .polaroid-edit.has-photo .intro-polaroid-photo { cursor: zoom-in; }
 .intro-polaroid-photo {
   position: relative;
@@ -325,16 +343,16 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .polaroid-clear {
   position: absolute;
-  top: -8px;
-  right: -8px;
+  top: -10px;
+  right: -10px;
   z-index: 3;
-  width: 22px;
-  height: 22px;
+  width: 32px;
+  height: 32px;
   border: 0;
   border-radius: 50%;
   background: #0f172a;
   color: #fff;
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1;
   cursor: pointer;
 }
@@ -350,7 +368,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   color: #64748b;
   font-family: inherit;
 }
-.polaroid-cap:focus { outline: none; color: #0f172a; }
+.polaroid-cap:focus { color: #0f172a; }
 .polaroid-size {
   display: flex;
   align-items: center;
@@ -561,8 +579,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .q-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
 .q-head h3 { font-size: 0.95rem; }
 .options-edit { display: flex; flex-direction: column; gap: 8px; }
-.opt-row { display: grid; grid-template-columns: 28px 1fr auto; gap: 8px; align-items: center; }
-.opt-row input[type="radio"] { justify-self: center; }
+.opt-row { display: grid; grid-template-columns: 36px 1fr auto; gap: 8px; align-items: center; min-height: 44px; }
+.opt-row input[type="radio"] { justify-self: center; width: 20px; height: 20px; }
 
 .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
 .media-item {
@@ -661,6 +679,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 
 @media (max-width: 860px) {
+  .tabs { flex-wrap: nowrap; overflow-x: auto; }
+  .tab { flex: none; }
   .shell { grid-template-columns: 1fr; }
   .sidebar { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 14px; }
   .brand { padding: 0 8px 0 0; }

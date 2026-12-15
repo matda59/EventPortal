@@ -100,9 +100,23 @@ function removeByFilename(eventId, filename) {
 }
 
 function namesFor(eventId) {
+  ensure();
   const map = new Map();
-  for (const row of list(eventId)) {
-    if (row.filename) map.set(row.filename, row.guest_name || '');
+  let rows;
+  try {
+    rows = db.prepare(`
+      SELECT filename, guest_name
+      FROM gallery_uploads
+      WHERE event_id = ?
+    `).all(eventId);
+  } catch (err) {
+    if (!/no such (table|column)/i.test(String(err && err.message))) throw err;
+    rows = list(eventId);
+  }
+  for (const row of rows) {
+    const filename = row.filename;
+    const name = row.guest_name != null ? row.guest_name : row.guestName;
+    if (filename) map.set(filename, name || '');
   }
   return map;
 }
