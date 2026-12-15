@@ -54,7 +54,7 @@
         </h1>
         <p class="home-desc" id="home-description"></p>
         <p class="home-when" id="home-when" hidden>
-          <span id="home-time"></span><span id="home-when-dot" hidden> · </span><a id="home-place" target="_blank" rel="noopener noreferrer" hidden></a>
+          <span id="home-time"></span><span id="home-when-dot" hidden> · </span><a id="home-place" class="home-place" target="_blank" rel="noopener noreferrer" hidden></a>
         </p>
         <p class="home-countdown" id="home-countdown" hidden></p>
         <button type="button" id="home-share" class="home-share" hidden>Share this event</button>
@@ -75,22 +75,22 @@
       <form id="rsvp-form" class="name-form" novalidate>
         <label for="rsvp-name" class="field-label">Your name</label>
         <input id="rsvp-name" class="text-input" type="text" maxlength="30"
-               placeholder="Enter your name…" autocomplete="name" />
-        <span class="field-label" id="rsvp-status-label" style="margin-top:14px">Can you come?</span>
+               placeholder="Enter your name…" autocomplete="name" aria-describedby="rsvp-error" />
+        <span class="field-label field-gap" id="rsvp-status-label">Can you come?</span>
         <div class="rsvp-choices" role="group" aria-labelledby="rsvp-status-label">
           <button type="button" class="rsvp-choice" data-rsvp-status="yes" aria-pressed="true">I'm coming</button>
           <button type="button" class="rsvp-choice" data-rsvp-status="maybe" aria-pressed="false">Maybe</button>
           <button type="button" class="rsvp-choice" data-rsvp-status="no" aria-pressed="false">Can't make it</button>
         </div>
         <div id="rsvp-count-wrap">
-          <label for="rsvp-count" class="field-label" style="margin-top:14px">How many, including you?</label>
+          <label for="rsvp-count" class="field-label field-gap">How many, including you?</label>
           <input id="rsvp-count" class="text-input" type="number" min="1" max="10" value="1" inputmode="numeric" />
         </div>
-        <label for="rsvp-note" class="field-label" style="margin-top:14px">Note for the hosts <span class="optional">(optional)</span></label>
+        <label for="rsvp-note" class="field-label field-gap">Note for the hosts <span class="optional">(optional)</span></label>
         <textarea id="rsvp-note" class="text-input guestbook-message" maxlength="200" rows="2"
                   placeholder="Dietary needs, a lift, a plus-one name…"></textarea>
         <p id="rsvp-error" class="error-text" role="alert" hidden></p>
-        <p id="rsvp-ok" class="quiz-added" hidden>Saved. The hosts have your reply.</p>
+        <p id="rsvp-ok" class="quiz-added" role="status" hidden>Saved. The hosts have your reply.</p>
         <button type="submit" class="btn btn-primary btn-block" id="rsvp-submit">Send RSVP</button>
       </form>
       <div id="rsvp-list" class="question-bank"></div>
@@ -102,10 +102,10 @@
       <form id="guestbook-form" class="name-form" novalidate>
         <label for="guestbook-name" class="field-label">Your name</label>
         <input id="guestbook-name" class="text-input" type="text" maxlength="30"
-               placeholder="Enter your name…" autocomplete="name" />
+               placeholder="Enter your name…" autocomplete="name" aria-describedby="guestbook-error" />
         <div class="avatar-field">
           <span class="field-label" id="avatar-label">Avatar</span>
-          <div id="avatar-choices" class="avatar-choices" role="listbox" aria-labelledby="avatar-label"></div>
+          <div id="avatar-choices" class="avatar-choices" role="group" aria-labelledby="avatar-label"></div>
           <div class="avatar-upload-row">
             <label class="avatar-upload" for="guestbook-avatar-file">Upload an emoticon</label>
             <input id="guestbook-avatar-file" type="file"
@@ -114,10 +114,11 @@
           </div>
           <img id="avatar-preview" class="avatar-preview" alt="Your emoticon" hidden />
         </div>
-        <label for="guestbook-message" class="field-label" style="margin-top:14px">Your message</label>
+        <label for="guestbook-message" class="field-label field-gap">Your message</label>
         <textarea id="guestbook-message" class="text-input guestbook-message" maxlength="280"
-                  placeholder="Write a short message…" rows="3"></textarea>
+                  placeholder="Write a short message…" rows="3" aria-describedby="guestbook-error"></textarea>
         <p id="guestbook-error" class="error-text" role="alert" hidden></p>
+        <p id="guestbook-ok" class="quiz-added" role="status" hidden>Signed. Your note is in the guest book.</p>
         <button type="submit" class="btn btn-primary btn-block">Sign the guest book</button>
       </form>
       <div id="guestbook-list" class="guestbook-list"></div>
@@ -129,14 +130,20 @@
       <form id="gallery-form" class="name-form gallery-form" novalidate>
         <label for="gallery-name" class="field-label">Your name</label>
         <input id="gallery-name" class="text-input" type="text" maxlength="30"
-               placeholder="Enter your name…" autocomplete="name" />
-        <label for="gallery-caption" class="field-label" style="margin-top:14px">Caption <span class="optional">(optional)</span></label>
+               placeholder="Enter your name…" autocomplete="name" aria-describedby="gallery-error" />
+        <label for="gallery-caption" class="field-label field-gap">Caption <span class="optional">(optional)</span></label>
         <input id="gallery-caption" class="text-input" type="text" maxlength="80"
                placeholder="A few words about this moment…" />
-        <label for="gallery-file" class="field-label" style="margin-top:14px">Photo or video</label>
-        <input id="gallery-file" class="file-input" type="file"
-               accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm" />
+        <span class="field-label field-gap" id="gallery-file-label">Photo or video</span>
+        <div class="file-pick">
+          <label class="file-pick-btn" for="gallery-file">Choose a file</label>
+          <input id="gallery-file" class="visually-hidden" type="file" aria-labelledby="gallery-file-label"
+                 accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm,.jpg,.jpeg,.png,.gif,.webp,.mp4,.webm" />
+          <span id="gallery-file-name" class="file-name">No file chosen</span>
+        </div>
+        <img id="gallery-preview" class="question-photo-preview" alt="Upload preview" hidden />
         <p id="gallery-error" class="error-text" role="alert" hidden></p>
+        <p id="gallery-ok" class="quiz-added" role="status" hidden>Added to the gallery.</p>
         <button type="submit" class="btn btn-primary btn-block" id="gallery-submit">Add to gallery</button>
       </form>
       <div id="gallery-grid" class="gallery-grid"></div>
@@ -158,15 +165,15 @@
         <h2 class="request-heading">Request a song</h2>
         <label for="request-name" class="field-label">Your name</label>
         <input id="request-name" class="text-input" type="text" maxlength="30"
-               placeholder="Enter your name…" autocomplete="name" />
-        <label for="request-title" class="field-label" style="margin-top:14px">Song</label>
+               placeholder="Enter your name…" autocomplete="name" aria-describedby="request-error" />
+        <label for="request-title" class="field-label field-gap">Song</label>
         <input id="request-title" class="text-input" type="text" maxlength="120"
                placeholder="Artist — song title" />
-        <label for="request-note" class="field-label" style="margin-top:14px">Note <span class="optional">(optional)</span></label>
+        <label for="request-note" class="field-label field-gap">Note <span class="optional">(optional)</span></label>
         <input id="request-note" class="text-input" type="text" maxlength="160"
                placeholder="For the first dance, a dedication…" />
         <p id="request-error" class="error-text" role="alert" hidden></p>
-        <p id="request-ok" class="quiz-added" hidden>Requested. The hosts can see it.</p>
+        <p id="request-ok" class="quiz-added" role="status" hidden>Requested. The hosts can see it.</p>
         <button type="submit" class="btn btn-primary btn-block">Request this song</button>
       </form>
       <div id="request-list" class="question-bank"></div>
@@ -188,7 +195,7 @@
       <form id="name-form" class="name-form" novalidate>
         <label for="player-name" class="field-label">What's your name?</label>
         <input id="player-name" class="text-input" type="text" maxlength="30"
-               placeholder="Enter your name…" autocomplete="off" />
+               placeholder="Enter your name…" autocomplete="name" aria-describedby="name-error" />
         <p id="name-error" class="error-text" role="alert" hidden>Please enter your name to start.</p>
         <p id="quiz-empty-note" class="quiz-empty-note" hidden>No questions yet. Add one, then start.</p>
         <button type="submit" class="btn btn-primary btn-block">Start Quiz →</button>
@@ -200,15 +207,19 @@
         <form id="question-form" class="name-form" novalidate>
           <label for="add-question-name" class="field-label">Your name</label>
           <input id="add-question-name" class="text-input" type="text" maxlength="30"
-                 placeholder="Enter your name…" autocomplete="name" />
-          <label for="add-question-text" class="field-label" style="margin-top:14px">Question</label>
+                 placeholder="Enter your name…" autocomplete="name" aria-describedby="question-form-error" />
+          <label for="add-question-text" class="field-label field-gap">Question</label>
           <textarea id="add-question-text" class="text-input guestbook-message" maxlength="400"
                     placeholder="When was this photo taken?" rows="2"></textarea>
-          <label for="add-question-photo" class="field-label" style="margin-top:14px">Photo <span class="optional">(optional)</span></label>
-          <input id="add-question-photo" class="file-input" type="file"
-                 accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp" />
+          <span class="field-label field-gap" id="add-question-photo-label">Photo <span class="optional">(optional)</span></span>
+          <div class="file-pick">
+            <label class="file-pick-btn" for="add-question-photo">Choose a photo</label>
+            <input id="add-question-photo" class="visually-hidden" type="file" aria-labelledby="add-question-photo-label"
+                   accept="image/jpeg,image/png,image/gif,image/webp,.jpg,.jpeg,.png,.gif,.webp" />
+            <span id="add-question-file-name" class="file-name">No photo chosen</span>
+          </div>
           <img id="add-question-preview" class="question-photo-preview" alt="Question photo preview" hidden />
-          <span class="field-label" style="margin-top:14px">Answers</span>
+          <span class="field-label field-gap">Answers</span>
           <div class="quiz-options">
             <label class="quiz-option">
               <input type="radio" name="add-question-correct" value="0" checked aria-label="Mark answer A as correct" />
@@ -227,11 +238,11 @@
               <input id="add-question-opt-3" class="text-input" type="text" maxlength="120" placeholder="Answer D (optional)" />
             </label>
           </div>
-          <label for="add-question-fact" class="field-label" style="margin-top:14px">Fun fact <span class="optional">(optional)</span></label>
+          <label for="add-question-fact" class="field-label field-gap">Fun fact <span class="optional">(optional)</span></label>
           <input id="add-question-fact" class="text-input" type="text" maxlength="400"
                  placeholder="Shown after someone answers…" />
           <p id="question-form-error" class="error-text" role="alert" hidden></p>
-          <p id="question-form-ok" class="quiz-added" hidden>Added. Guests can answer it now.</p>
+          <p id="question-form-ok" class="quiz-added" role="status" hidden>Added. Guests can answer it now.</p>
           <button type="submit" class="btn btn-primary btn-block" id="question-submit">Add question</button>
         </form>
         <div id="question-bank" class="question-bank"></div>
@@ -243,13 +254,14 @@
         <span id="progress-label" class="progress-label">Question 1 of 1</span>
         <span id="progress-by" class="progress-by"></span>
       </div>
-      <div class="progress-bar">
+      <div class="progress-bar" role="progressbar" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" aria-label="Quiz progress">
         <div id="progress-fill" class="progress-fill"></div>
       </div>
       <div id="question-anim" class="question-anim">
         <img id="question-image" class="question-image" alt="" hidden />
         <h2 id="question-text" class="question-text"></h2>
         <div id="options" class="options"></div>
+        <p id="answer-live" class="visually-hidden" aria-live="polite"></p>
       </div>
       <button id="next-btn" class="btn btn-primary btn-block" type="button" disabled>Next</button>
     </section>
@@ -278,7 +290,7 @@
 
   </main>
 
-  <div id="lightbox" class="lightbox" hidden>
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightbox-caption">
     <div class="lightbox-bar">
       <p id="lightbox-caption" class="lightbox-caption"></p>
       <div class="lightbox-tools">

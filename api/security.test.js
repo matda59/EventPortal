@@ -314,6 +314,65 @@ test('tenant isolation, uploads, and public output', async () => {
     const bookAfter = await call('GET', '/api/events/event-a/guestbook');
     assert.equal(bookAfter.json.entries.length, 1);
     assert.equal(bookAfter.json.entries[0].message, 'Hello from A');
+
+    const blockedPut = await call('PUT', `/api/admin/events/${eventA.event.id}`, {
+      token: TOKEN,
+      headers: { origin: 'https://evil.example', 'content-type': 'application/json' },
+      body: { name: 'Hijacked' },
+    });
+    assert.equal(blockedPut.status, 403);
+
+    db.prepare(`
+      INSERT INTO score_submissions (id, event_id, player_name, score, total_questions, session_id)
+      VALUES ('pct-low', ?, 'RawHigh', 9, 10, NULL)
+    `).run(eventB.event.id);
+    db.prepare(`
+      INSERT INTO score_submissions (id, event_id, player_name, score, total_questions, session_id)
+      VALUES ('pct-high', ?, 'PctHigh', 2, 2, NULL)
+    `).run(eventB.event.id);
+    const ordered = await call('GET', `/api/admin/events/${eventB.event.id}/scores`, { token: TOKEN });
+    assert.equal(ordered.status, 200, ordered.text);
+    assert.equal(ordered.json.scores[0].name, 'PctHigh');
+    assert.equal(ordered.json.scores[1].name, 'RawHigh');
+    const publicOrder = await call('GET', '/api/events/event-b/scores');
+    assert.equal(publicOrder.json[0].name, 'PctHigh');
+    assert.equal(publicOrder.json[1].name, 'RawHigh');
+
+    const quizB = db.prepare('SELECT id FROM quizzes WHERE event_id = ?').get(eventB.event.id);
+    const insQ = db.prepare(`
+      INSERT INTO quiz_questions
+        (id, quiz_id, sort_order, submitted_by, question_type, question, image_url, options_json, correct_index, fun_fact, audio_clip)
+      VALUES (?, ?, ?, NULL, 'text', ?, NULL, ?, 0, NULL, NULL)
+    `);
+    for (let i = 0; i < 80; i += 1) {
+      insQ.run(`qb-${i}`, quizB.id, i, `Question ${i}`, JSON.stringify(['A', 'B']));
+    }
+    const overflow = await call('POST', `/api/admin/events/${eventB.event.id}/questions`, {
+      token: TOKEN,
+      body: { question: 'One more', options: ['A', 'B'], correctIndex: 0 },
+    });
+    assert.equal(overflow.status, 400);
+    assert.equal(overflow.json.error, 'This quiz is full.');
+
+    const yesRsvp = await call('POST', '/api/events/event-a/rsvp', {
+      body: { name: 'Ada', status: 'yes', partySize: 2 },
+    });
+    assert.equal(yesRsvp.status, 201, yesRsvp.text);
+    const noRsvp = await call('POST', '/api/events/event-a/rsvp', {
+      body: { name: 'Bea', status: 'no', partySize: 1, note: 'private note' },
+    });
+    assert.equal(noRsvp.status, 201, noRsvp.text);
+    const rsvpList = await call('GET', '/api/events/event-a/rsvp');
+    assert.equal(rsvpList.json.summary.coming, 2);
+    assert.equal(rsvpList.json.summary.no, 1);
+    assert.equal(rsvpList.json.entries.some((entry) => entry.name === 'Ada'), true);
+    assert.equal(rsvpList.json.entries.some((entry) => entry.name === 'Bea'), false);
+    assert.equal(rsvpList.text.includes('private note'), false);
+
+    const detail = await call('GET', `/api/admin/events/${eventA.event.id}`, { token: TOKEN });
+    assert.equal(detail.status, 200, detail.text);
+    assert.equal(typeof detail.json.event.requestCount, 'number');
+    assert.equal(detail.json.event.rsvpComing, 2);
   } finally {
     await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     db.close();

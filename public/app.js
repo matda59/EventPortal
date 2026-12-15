@@ -30,6 +30,8 @@
     selectedIndex: null,
     answered: false,
     grading: false,
+    advancing: false,
+    holding: false,
     playerName: '',
     sessionId: null,
     galleryName: '',
@@ -125,6 +127,7 @@
   }
 
   function showUnavailable({ title, subtitle, message, heroImage, emoji }) {
+    state.holding = true;
     document.title = title;
     const mark = emoji != null ? emoji : (((state.config && state.config.meta) || {}).headerEmoji || '');
     if ($('home-emoji')) $('home-emoji').textContent = mark;
@@ -233,14 +236,11 @@
   }
 
   let pageBgTimer = null;
+  let pageBgKey = '';
 
   function applyPageBackground(src) {
     const root = $('page-bg');
     const layers = root ? [root.querySelector('.page-bg-a'), root.querySelector('.page-bg-b')] : [];
-    if (pageBgTimer) {
-      clearInterval(pageBgTimer);
-      pageBgTimer = null;
-    }
     const list = [];
     const add = (value) => {
       const url = String(value || '').trim();
@@ -252,6 +252,13 @@
       const safe = safeAssetUrl(list[i]);
       if (safe) list[i] = safe;
       else list.splice(i, 1);
+    }
+    const key = list.join('\n');
+    if (key === pageBgKey) return;
+    pageBgKey = key;
+    if (pageBgTimer) {
+      clearInterval(pageBgTimer);
+      pageBgTimer = null;
     }
     document.body.classList.toggle('has-page-bg', list.length > 0);
     if (!root || !layers[0] || !layers[1]) return;
@@ -315,20 +322,48 @@
     return new Date(parts[0], parts[1] - 1, parts[2], hour, minute);
   }
 
+  function calendarDaysUntil(when) {
+    const start = new Date(when.getFullYear(), when.getMonth(), when.getDate());
+    const today = new Date();
+    const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    return Math.round((start.getTime() - todayStart.getTime()) / 86400000);
+  }
+
   function countdownLabel(dateStr, timeStr) {
     const when = eventMoment(dateStr, timeStr);
     if (!when) return '';
-    const diff = when.getTime() - Date.now();
-    if (diff <= 0) return '';
-    const days = Math.round(diff / 86400000);
-    if (!timeStr && days >= 1) return days === 1 ? 'Tomorrow' : `In ${days} days`;
-    if (diff >= 86400000) {
-      const whole = Math.floor(diff / 86400000);
-      return whole === 1 ? 'Tomorrow' : `In ${whole} days`;
+    if (!timeStr) {
+      const days = calendarDaysUntil(when);
+      if (days < 0) return '';
+      if (days === 0) return 'Today';
+      if (days === 1) return 'Tomorrow';
+      return `In ${days} days`;
     }
+    const diff = when.getTime() - Date.now();
+    if (diff <= 0) return calendarDaysUntil(when) === 0 ? 'Happening now' : '';
+    const wholeDays = Math.floor(diff / 86400000);
+    if (wholeDays >= 2) return `In ${wholeDays} days`;
+    if (wholeDays === 1) return 'Tomorrow';
     const hours = Math.floor(diff / 3600000);
     if (hours >= 1) return hours === 1 ? 'In 1 hour' : `In ${hours} hours`;
     return 'Starting soon';
+  }
+
+  let countdownTimer = null;
+
+  function syncCountdown() {
+    const countEl = $('home-countdown');
+    if (!countEl || state.holding) return;
+    if (!$('screen-home')?.classList.contains('active')) return;
+    const meta = (state.config && state.config.meta) || {};
+    const countdown = countdownLabel(meta.eventDate, meta.startTime);
+    countEl.textContent = countdown;
+    countEl.hidden = !countdown;
+  }
+
+  function ensureCountdownTimer() {
+    if (countdownTimer) return;
+    countdownTimer = setInterval(syncCountdown, 30000);
   }
 
   function galleryItems(ecard) {
@@ -342,6 +377,7 @@
 
   // ── Load config ────────────────────────────────────────────────────
   async function init() {
+    wireEvents();
     try {
       const res = await fetch(CONFIG_URL);
       if (res.status === 404) {
@@ -387,8 +423,8 @@
       state.config = await res.json();
     } catch (err) {
       showUnavailable({
-        title:   'Event not found',
-        message: 'This event link may be invalid or the event has ended.',
+        title:   'Could not open this event',
+        message: 'Check the link and try again in a moment.',
       });
       setupMp3Player();
       console.error(err);
@@ -433,8 +469,8 @@
 
     state.questions = Array.isArray(state.config.questions) ? state.config.questions : [];
     applyGuestFlags();
-    await setupMp3Player();
     wireEvents();
+    await setupMp3Player();
     if (guestFlags().enableGallery) {
       try { await loadGalleryItems(); } catch { state.galleryItems = null; }
     }
@@ -443,10 +479,12 @@
     }
     renderHome();
     showScreen('home');
+    ensureCountdownTimer();
   }
 
   // ── Event home + feature screens ───────────────────────────────────
   function renderHome() {
+    state.holding = false;
     const meta  = (state.config && state.config.meta) || {};
     const f     = guestFlags();
     const copy  = occasionCopy(meta);
@@ -729,34 +767,33 @@
     const list = Array.isArray(rows) ? rows : [];
     host.innerHTML = list.length
       ? list.map((row) => `<p class="question-bank-item"><strong>${escHtml(row.title)}</strong> · ${escHtml(row.name)}${row.note ? `<br>${escHtml(row.note)}` : ''}</p>`).join('')
-      : '';
+      : '<p class="hof-empty">No requests yet. Be the first.</p>';
   }
 
   async function loadRequests() {
+    const host = $('request-list');
+    if (host && !host.childElementCount) host.innerHTML = '<p class="hof-empty">Loading requests…</p>';
     try {
       const data = await apiJson(REQUESTS_URL);
       renderRequests(data.requests);
     } catch {
-      renderRequests([]);
+      if (host) host.innerHTML = '<p class="hof-empty">Could not load song requests.</p>';
     }
   }
 
   async function onRequestSubmit(e) {
     e.preventDefault();
-    const errEl = $('request-error');
     const okEl = $('request-ok');
     if (okEl) okEl.hidden = true;
     const name = ($('request-name')?.value || '').trim();
     const title = ($('request-title')?.value || '').trim();
     const note = ($('request-note')?.value || '').trim();
     if (!name || !title) {
-      if (errEl) {
-        errEl.textContent = !name ? 'Please enter your name.' : 'Name the song you want to hear.';
-        errEl.hidden = false;
-      }
+      setFieldError(name ? 'request-title' : 'request-name', 'request-error', !name ? 'Please enter your name.' : 'Name the song you want to hear.');
       return;
     }
-    if (errEl) errEl.hidden = true;
+    setFieldError('request-name', 'request-error', '');
+    setFieldError('request-title', 'request-error', '');
     const btn = e.target?.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
     try {
@@ -766,15 +803,13 @@
         body: JSON.stringify({ name, title, note }),
       });
       state.requestName = name;
+      rememberGuest(name);
       renderRequests(data.requests);
       if ($('request-title')) $('request-title').value = '';
       if ($('request-note')) $('request-note').value = '';
       if (okEl) okEl.hidden = false;
     } catch (err) {
-      if (errEl) {
-        errEl.textContent = err.message || 'Could not save that request.';
-        errEl.hidden = false;
-      }
+      setFieldError('request-name', 'request-error', err.message || 'Could not save that request.');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -797,8 +832,35 @@
     nav.appendChild(btn);
   }
 
+  function storedGuestName() {
+    try { return sessionStorage.getItem('ep-guest:' + EVENT_SLUG) || ''; } catch { return ''; }
+  }
+
+  function rememberGuest(name) {
+    const value = String(name || '').trim();
+    if (!value) return;
+    try { sessionStorage.setItem('ep-guest:' + EVENT_SLUG, value); } catch { /* private mode */ }
+  }
+
   function rememberedName() {
-    return state.addQuestionName || state.guestbookName || state.galleryName || state.rsvpName || state.requestName || state.playerName || '';
+    return state.addQuestionName || state.guestbookName || state.galleryName || state.rsvpName || state.requestName || state.playerName || storedGuestName();
+  }
+
+  function setFieldError(inputId, errorId, message) {
+    const input = inputId ? $(inputId) : null;
+    const err = $(errorId);
+    if (err) {
+      err.textContent = message || '';
+      err.hidden = !message;
+    }
+    if (input) {
+      if (message) {
+        input.setAttribute('aria-invalid', 'true');
+        if (errorId) input.setAttribute('aria-describedby', errorId);
+      } else {
+        input.removeAttribute('aria-invalid');
+      }
+    }
   }
 
   function renderQuestionBank() {
@@ -839,6 +901,8 @@
   function clearQuestionPhoto() {
     const input = $('add-question-photo');
     const preview = $('add-question-preview');
+    const nameEl = $('add-question-file-name');
+    if (nameEl) nameEl.textContent = 'No photo chosen';
     if (input) input.value = '';
     if (preview) {
       if (preview.src && preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
@@ -962,6 +1026,7 @@
         });
       }
       state.addQuestionName = name;
+      rememberGuest(name);
       if (!$('player-name').value) $('player-name').value = name;
       if (Array.isArray(data.questions)) {
         state.questions = data.questions;
@@ -1010,9 +1075,10 @@
       if (!raw) return '';
       const src = escHtml(raw);
       const label = escHtml(p.caption || p.name || 'View larger');
+      const alt = escHtml(p.caption || (p.name ? `Photo from ${p.name}` : 'Gallery photo'));
       const media = isVideoSrc(raw)
         ? `<video src="${src}" muted playsinline preload="metadata"></video>`
-        : `<img src="${src}" alt="" loading="lazy" />`;
+        : `<img src="${src}" alt="${alt}" loading="lazy" />`;
       return `<figure class="gallery-item">
         <button type="button" class="gallery-open" data-gallery-open="${i}" aria-label="${label}">${media}</button>
         ${galleryCaption(p)}
@@ -1032,40 +1098,76 @@
     return state.galleryItems;
   }
 
+  let galleryRequest = 0;
+
+  function clearGalleryPreview() {
+    const preview = $('gallery-preview');
+    const nameEl = $('gallery-file-name');
+    if (nameEl) nameEl.textContent = 'No file chosen';
+    if (!preview) return;
+    if (preview.src && preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
+    preview.removeAttribute('src');
+    preview.hidden = true;
+  }
+
+  function showGalleryFile(file) {
+    const nameEl = $('gallery-file-name');
+    const preview = $('gallery-preview');
+    if (nameEl) nameEl.textContent = file ? file.name : 'No file chosen';
+    if (!preview) return;
+    if (preview.src && preview.src.startsWith('blob:')) URL.revokeObjectURL(preview.src);
+    if (!file || !/^image\//.test(file.type || '')) {
+      preview.removeAttribute('src');
+      preview.hidden = true;
+      return;
+    }
+    preview.src = URL.createObjectURL(file);
+    preview.hidden = false;
+  }
+
   async function openGallery() {
+    const token = ++galleryRequest;
     const errEl = $('gallery-error');
+    const okEl = $('gallery-ok');
     if (errEl) errEl.hidden = true;
+    if (okEl) okEl.hidden = true;
     if (state.galleryName && $('gallery-name')) $('gallery-name').value = state.galleryName;
     showScreen('gallery');
     const grid = $('gallery-grid');
     if (grid && !state.galleryItems) grid.innerHTML = '<p class="hof-empty">Loading…</p>';
     else renderGalleryGrid(state.galleryItems || []);
     try {
-      renderGalleryGrid(await loadGalleryItems());
+      const items = await loadGalleryItems();
+      if (token !== galleryRequest) return;
+      renderGalleryGrid(items);
     } catch (err) {
-      if (errEl) {
-        errEl.textContent = err.message || 'Unable to read gallery.';
-        errEl.hidden = false;
+      if (token !== galleryRequest) return;
+      if (grid && !state.galleryItems) {
+        grid.innerHTML = '<p class="hof-empty">Could not load the gallery.</p>';
       }
+      setFieldError('gallery-name', 'gallery-error', err.message || 'Unable to read gallery.');
     }
   }
 
   async function onGallerySubmit(e) {
     e.preventDefault();
-    const errEl = $('gallery-error');
     const btn = $('gallery-submit');
+    const okEl = $('gallery-ok');
     const name = $('gallery-name').value.trim();
     const caption = $('gallery-caption').value.trim();
     const file = $('gallery-file').files && $('gallery-file').files[0];
+    if (okEl) okEl.hidden = true;
     if (!name) {
-      errEl.textContent = 'Please enter your name.';
-      errEl.hidden = false;
+      setFieldError('gallery-name', 'gallery-error', 'Please enter your name.');
       $('gallery-name').focus();
       return;
     }
     if (!file) {
-      errEl.textContent = 'Choose a photo or video.';
-      errEl.hidden = false;
+      setFieldError('gallery-name', 'gallery-error', 'Choose a photo or video.');
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      setFieldError('gallery-name', 'gallery-error', 'File is too large (max 25 MB).');
       return;
     }
     const body = new FormData();
@@ -1082,15 +1184,15 @@
       state.galleryItems = (Array.isArray(data.items) ? data.items : [])
       .map((item) => Object.assign({}, item, { src: safeAssetUrl(item && item.src) }))
       .filter((item) => item.src);
+      rememberGuest(name);
       $('gallery-caption').value = '';
       $('gallery-file').value = '';
-      if (errEl) errEl.hidden = true;
+      clearGalleryPreview();
+      setFieldError('gallery-name', 'gallery-error', '');
+      if (okEl) okEl.hidden = false;
       renderGalleryGrid(state.galleryItems);
     } catch (err) {
-      if (errEl) {
-        errEl.textContent = err.message || 'Unable to save gallery upload.';
-        errEl.hidden = false;
-      }
+      setFieldError('gallery-name', 'gallery-error', err.message || 'Unable to save gallery upload.');
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -1177,7 +1279,11 @@
       }
     }
     const box = $('lightbox');
-    if (box) box.hidden = false;
+    if (box) {
+      if (box.hidden) lightboxReturn = document.activeElement;
+      box.hidden = false;
+      $('lightbox-close')?.focus();
+    }
     document.body.classList.add('lightbox-open');
   }
 
@@ -1185,6 +1291,9 @@
     const box = $('lightbox');
     if (box) box.hidden = true;
     document.body.classList.remove('lightbox-open');
+    const back = lightboxReturn;
+    lightboxReturn = null;
+    if (back && typeof back.focus === 'function') back.focus();
     const video = $('lightbox-video');
     if (video) {
       video.pause();
@@ -1268,7 +1377,22 @@
     stage?.addEventListener('pointerup', endPointer);
     stage?.addEventListener('pointercancel', endPointer);
     document.addEventListener('keydown', (e) => {
-      if ($('lightbox')?.hidden) return;
+      const box = $('lightbox');
+      if (!box || box.hidden) return;
+      if (e.key === 'Tab') {
+        const focusable = [...box.querySelectorAll('button, video')].filter((el) => !el.hidden);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       if (e.key === 'Escape') closeLightbox();
       else if (e.key === 'ArrowLeft') showLightboxItem(state.lightboxIndex - 1);
       else if (e.key === 'ArrowRight') showLightboxItem(state.lightboxIndex + 1);
@@ -1286,19 +1410,34 @@
       const rows = await apiJson(SCORES_URL);
       renderHallOfFame(rows, 'hof-home-rows');
     } catch {
-      renderHallOfFame([], 'hof-home-rows');
+      const container = $('hof-home-rows');
+      if (container) container.innerHTML = '<div class="hof-empty">Could not load the leaderboard. Try again in a moment.</div>';
     }
   }
 
   // ── Welcome / name entry ───────────────────────────────────────────
+  let eventsWired = false;
+  let lightboxReturn = null;
+
+  function leaveToHome() {
+    if ($('screen-results')?.classList.contains('active')) {
+      closeResults();
+      return;
+    }
+    if ($('screen-quiz')?.classList.contains('active') && state.sessionId) {
+      const stay = !window.confirm('Leave the quiz? You can start again from the welcome screen.');
+      if (stay) return;
+    }
+    goHome();
+  }
+
   function wireEvents() {
+    if (eventsWired) return;
+    eventsWired = true;
     $('home-polaroids')?.addEventListener('click', onEnlargeClick);
     $('home-share')?.addEventListener('click', () => { shareEvent(); });
     $('request-form')?.addEventListener('submit', onRequestSubmit);
-    $('nav-home')?.addEventListener('click', () => {
-      if ($('screen-results')?.classList.contains('active')) closeResults();
-      else goHome();
-    });
+    $('nav-home')?.addEventListener('click', leaveToHome);
     $('results-home')?.addEventListener('click', closeResults);
     $('results-close')?.addEventListener('click', closeResults);
     document.addEventListener('keydown', (e) => {
@@ -1323,10 +1462,23 @@
       setQuizAddOpen(open);
       if (open) $('add-question-text')?.focus();
     });
+    $('gallery-file')?.addEventListener('change', () => {
+      const file = $('gallery-file').files && $('gallery-file').files[0];
+      if (file && file.size > 25 * 1024 * 1024) {
+        setFieldError('gallery-name', 'gallery-error', 'File is too large (max 25 MB).');
+        $('gallery-file').value = '';
+        clearGalleryPreview();
+        return;
+      }
+      setFieldError('gallery-name', 'gallery-error', '');
+      showGalleryFile(file);
+    });
     $('add-question-photo')?.addEventListener('change', () => {
       const file = $('add-question-photo').files && $('add-question-photo').files[0];
       const preview = $('add-question-preview');
       const errEl = $('question-form-error');
+      const nameEl = $('add-question-file-name');
+      if (nameEl) nameEl.textContent = file ? file.name : 'No photo chosen';
       if (!file) {
         clearQuestionPhoto();
         return;
@@ -1357,18 +1509,18 @@
       e.preventDefault();
       const name = $('player-name').value.trim();
       if (!name) {
-        $('name-error').textContent = 'Please enter your name to start.';
-        $('name-error').hidden = false;
+        setFieldError('player-name', 'name-error', 'Please enter your name to start.');
         $('player-name').focus();
         return;
       }
-      $('name-error').hidden = true;
+      setFieldError('player-name', 'name-error', '');
       state.playerName = name;
+      rememberGuest(name);
       startQuiz();
     });
 
     $('player-name').addEventListener('input', () => {
-      if ($('player-name').value.trim()) $('name-error').hidden = true;
+      if ($('player-name').value.trim()) setFieldError('player-name', 'name-error', '');
     });
 
     $('next-btn').addEventListener('click', onNext);
@@ -1389,7 +1541,7 @@
     const box = $('avatar-choices');
     if (!box || box.childElementCount) return;
     box.innerHTML = AVATARS.map((emoji, i) => `
-      <button type="button" class="avatar-choice" role="option" data-avatar-index="${i}" aria-selected="false" aria-label="Avatar ${i + 1}">${emoji}</button>
+      <button type="button" class="avatar-choice" data-avatar-index="${i}" aria-pressed="false" aria-label="Avatar ${emoji}">${emoji}</button>
     `).join('');
   }
 
@@ -1398,7 +1550,7 @@
     document.querySelectorAll('.avatar-choice').forEach((btn) => {
       const emoji = AVATARS[Number(btn.getAttribute('data-avatar-index'))];
       const on = !fileChosen && emoji === state.guestbookAvatar;
-      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     const preview = $('avatar-preview');
     const clearBtn = $('avatar-clear');
@@ -1487,18 +1639,23 @@
     state.rsvpSummary = summary;
     if (!list) return;
     if (!entries.length) {
-      list.innerHTML = '<p class="hof-empty">No replies yet. Be the first.</p>';
+      const declined = summary.no
+        ? `${summary.no} ${summary.no === 1 ? 'person has' : 'people have'} said they can't make it. Their names stay with the hosts.`
+        : 'No replies yet. Be the first.';
+      list.innerHTML = `<p class="hof-empty">${escHtml(declined)}</p>`;
       return;
     }
     const bits = [];
     if (summary.coming) bits.push(`${summary.coming} coming`);
     if (summary.maybe) bits.push(`${summary.maybe} maybe`);
+    if (summary.no) bits.push(`${summary.no} can't make it`);
     const head = bits.length ? `<p class="hof-empty">${bits.join(' · ')}</p>` : '';
     const rows = entries.map((entry) => {
       const count = entry.status === 'yes' || entry.status === 'maybe'
         ? ` · ${entry.partySize}`
         : '';
-      const word = entry.status === 'maybe' ? 'Maybe' : 'Coming';
+      const words = { yes: 'Coming', maybe: 'Maybe', no: "Can't make it" };
+      const word = words[entry.status] || 'Coming';
       return `<article class="question-bank-item"><span><strong>${escHtml(entry.name)}</strong> ${escHtml(word)}${count}</span></article>`;
     }).join('');
     list.innerHTML = head + rows;
@@ -1513,14 +1670,13 @@
     if (okEl) okEl.hidden = true;
     setRsvpStatus(state.rsvpStatus || 'yes');
     showScreen('rsvp');
+    const list = $('rsvp-list');
+    if (list && !list.childElementCount) list.innerHTML = '<p class="hof-empty">Loading replies…</p>';
     try {
       renderRsvpList(await apiJson(RSVP_URL));
     } catch (err) {
-      renderRsvpList({ summary: { coming: 0, maybe: 0 }, entries: [] });
-      if (errEl) {
-        errEl.textContent = err.message || 'Could not load RSVPs.';
-        errEl.hidden = false;
-      }
+      if (list) list.innerHTML = '<p class="hof-empty">Could not load replies.</p>';
+      setFieldError('rsvp-name', 'rsvp-error', err.message || 'Could not load RSVPs.');
     }
   }
 
@@ -1536,14 +1692,12 @@
     const status = state.rsvpStatus || 'yes';
     const partySize = status === 'no' ? 0 : Number($('rsvp-count').value);
     if (!name) {
-      errEl.textContent = 'Please enter your name.';
-      errEl.hidden = false;
+      setFieldError('rsvp-name', 'rsvp-error', 'Please enter your name.');
       $('rsvp-name').focus();
       return;
     }
     if (status !== 'no' && (!Number.isInteger(partySize) || partySize < 1 || partySize > 10)) {
-      errEl.textContent = 'Say how many people are coming, from 1 to 10.';
-      errEl.hidden = false;
+      setFieldError('rsvp-count', 'rsvp-error', 'Say how many people are coming, from 1 to 10.');
       $('rsvp-count').focus();
       return;
     }
@@ -1558,7 +1712,9 @@
         body: JSON.stringify({ name, status, partySize, note }),
       });
       state.rsvpName = name;
+      rememberGuest(name);
       $('rsvp-note').value = '';
+      setFieldError('rsvp-name', 'rsvp-error', '');
       if (okEl) {
         okEl.textContent = data.updated
           ? 'Updated. The hosts have your new reply.'
@@ -1567,10 +1723,7 @@
       }
       renderRsvpList(data);
     } catch (err) {
-      if (errEl) {
-        errEl.textContent = err.message || 'Unable to save RSVP.';
-        errEl.hidden = false;
-      }
+      setFieldError('rsvp-name', 'rsvp-error', err.message || 'Unable to save RSVP.');
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -1590,35 +1743,35 @@
     if (remembered && $('guestbook-name') && !$('guestbook-name').value) $('guestbook-name').value = remembered;
     showScreen('guestbook');
     const errEl = $('guestbook-error');
+    const okEl = $('guestbook-ok');
     if (errEl) errEl.hidden = true;
+    if (okEl) okEl.hidden = true;
+    const list = $('guestbook-list');
+    if (list && !list.childElementCount) list.innerHTML = '<p class="hof-empty">Loading notes…</p>';
     try {
       const data = await apiJson(GUESTBOOK_URL);
       renderGuestbookList(data.entries);
     } catch (err) {
-      renderGuestbookList([]);
-      const errEl = $('guestbook-error');
-      if (errEl) {
-        errEl.textContent = err.message || 'Could not load the guest book.';
-        errEl.hidden = false;
-      }
+      if (list) list.innerHTML = '<p class="hof-empty">Could not load the guest book.</p>';
+      setFieldError('guestbook-name', 'guestbook-error', err.message || 'Could not load the guest book.');
     }
   }
 
   async function onGuestbookSubmit(e) {
     e.preventDefault();
     const errEl = $('guestbook-error');
+    const okEl = $('guestbook-ok');
+    if (okEl) okEl.hidden = true;
     errEl.hidden = true;
     const name = $('guestbook-name').value.trim();
     const message = $('guestbook-message').value.trim();
     if (!name) {
-      errEl.textContent = 'Please enter your name.';
-      errEl.hidden = false;
+      setFieldError('guestbook-name', 'guestbook-error', 'Please enter your name.');
       $('guestbook-name').focus();
       return;
     }
     if (!message) {
-      errEl.textContent = 'Please write a short message.';
-      errEl.hidden = false;
+      setFieldError('guestbook-message', 'guestbook-error', 'Please write a short message.');
       $('guestbook-message').focus();
       return;
     }
@@ -1646,11 +1799,13 @@
         });
       }
       state.guestbookName = name;
+      rememberGuest(name);
       $('guestbook-message').value = '';
+      setFieldError('guestbook-name', 'guestbook-error', '');
+      if (okEl) okEl.hidden = false;
       renderGuestbookList(data.entries);
     } catch (err) {
-      errEl.textContent = err.message || 'Could not save your message.';
-      errEl.hidden = false;
+      setFieldError('guestbook-name', 'guestbook-error', err.message || 'Could not save your message.');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1685,6 +1840,14 @@
     const btn = $('name-form')?.querySelector('button[type="submit"]');
     if (btn) btn.disabled = true;
     try {
+      if (!state.questions.length) {
+        try { await refreshQuestions(); } catch { /* the start request reports an empty quiz */ }
+      }
+      if (!state.questions.length) {
+        if ($('quiz-empty-note')) $('quiz-empty-note').hidden = false;
+        setFieldError('player-name', 'name-error', 'No questions yet. Add one, then start.');
+        return;
+      }
       const started = await apiJson(SESSIONS_URL, {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1699,12 +1862,12 @@
       state.score     = 0;
       const bg = state.config.audio && state.config.audio.backgroundMusic;
       if (bg) window.playAudioTrack(bg);
+      rememberGuest(state.playerName);
       showQuizError('');
       showScreen('quiz');
       renderQuestion();
     } catch (err) {
-      $('name-error').textContent = err.message || 'Could not start the quiz.';
-      $('name-error').hidden = false;
+      setFieldError('player-name', 'name-error', err.message || 'Could not start the quiz.');
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -1737,13 +1900,28 @@
     state.selectedIndex = null;
     state.answered      = false;
     state.grading       = false;
+    state.advancing     = false;
     showQuizError('');
+    const live = $('answer-live');
+    if (live) live.textContent = '';
     clearFunFacts();
+    if (!q) {
+      showQuizError('This quiz has no questions yet.');
+      showScreen('welcome');
+      return;
+    }
     window.scrollTo({ top: 0, behavior: reduceMotion() ? 'auto' : 'smooth' });
 
     $('progress-label').textContent = `Question ${state.current + 1} of ${total}`;
     $('progress-by').textContent    = q.submittedBy ? `Asked by ${q.submittedBy}` : '';
-    $('progress-fill').style.width  = `${(state.current / total) * 100}%`;
+    const step = total ? ((state.current + 1) / total) * 100 : 0;
+    $('progress-fill').style.width  = `${step}%`;
+    const bar = document.querySelector('.progress-bar');
+    if (bar) {
+      bar.setAttribute('aria-valuemin', '1');
+      bar.setAttribute('aria-valuemax', String(total || 1));
+      bar.setAttribute('aria-valuenow', String(state.current + 1));
+    }
 
     const img = $('question-image');
     const questionSrc = safeAssetUrl(q.image);
@@ -1804,6 +1982,11 @@
         if (i === result.correctIndex) el.classList.add('correct');
         if (i === index && i !== result.correctIndex) el.classList.add('wrong');
       });
+      const live = $('answer-live');
+      if (live) {
+        const answer = (q.options || [])[result.correctIndex] || '';
+        live.textContent = result.correct ? 'Correct.' : `Not quite. The answer is ${answer}.`;
+      }
 
       if (result.correct) playCue(q, 'correct');
       else                playCue(q, 'wrong');
@@ -1830,7 +2013,10 @@
   }
 
   function onNext() {
-    if (!state.answered) return;
+    if (!state.answered || state.advancing) return;
+    state.advancing = true;
+    const nextBtn = $('next-btn');
+    if (nextBtn) nextBtn.disabled = true;
     if (state.current < state.questions.length - 1) {
       state.current += 1;
       renderQuestion();
@@ -1881,8 +2067,12 @@
     } catch {
       try {
         const res = await fetch(SCORES_URL);
-        renderHallOfFame(res.ok ? await res.json() : []);
-      } catch { renderHallOfFame([]); }
+        if (!res.ok) throw new Error('leaderboard');
+        renderHallOfFame(await res.json());
+      } catch {
+        const container = $('hof-rows');
+        if (container) container.innerHTML = '<div class="hof-empty">Could not load the leaderboard. Try again in a moment.</div>';
+      }
     }
   }
 
@@ -1995,6 +2185,8 @@
     const onVolume = (e) => setMp3Volume(parseFloat(e.target.value));
     $('mp3-volume')?.addEventListener('input', onVolume);
     $('music-volume')?.addEventListener('input', onVolume);
+    const dockQuery = window.matchMedia('(max-width: 700px)');
+    if (dockQuery.addEventListener) dockQuery.addEventListener('change', syncMp3Dock);
   }
 
   function setMp3Volume(value) {
@@ -2043,13 +2235,15 @@
     const existing = document.querySelector('[data-feature="music"] .home-tile-hint');
     if (existing) {
       const count = mp3.tracks.length;
-      existing.textContent = count ? `${count} song${count === 1 ? '' : 's'}` : 'Play the playlist';
+      existing.textContent = count
+        ? `${count} song${count === 1 ? '' : 's'} · request one`
+        : 'Play the playlist or request a song';
     }
   }
 
   function startMp3(idx) {
     if (!mp3.tracks.length) {
-      mp3.error = 'No songs yet. Add MP3s in the event’s Media tab.';
+      mp3.error = 'No songs yet. You can still request one below.';
       updateMp3Label();
       return;
     }
@@ -2083,7 +2277,7 @@
 
   function toggleMp3() {
     if (!mp3.tracks.length) {
-      mp3.error = 'No songs yet. Add MP3s in the event’s Media tab.';
+      mp3.error = 'No songs yet. You can still request one below.';
       updateMp3Label();
       return;
     }
@@ -2112,16 +2306,16 @@
     const list = $('music-list');
     const lead = $('music-lead');
     if (lead) {
-      lead.textContent = mp3.tracks.length ? 'Tap a song to play it.' : 'No songs have been added yet.';
+      lead.textContent = mp3.tracks.length ? 'Tap a song to play it.' : 'No songs yet. Request one below if you have a favourite.';
     }
     if (!list) return;
     if (!mp3.tracks.length) {
-      list.innerHTML = '<li class="music-empty">No songs yet. Add MP3s in the event’s Media tab.</li>';
+      list.innerHTML = '<li class="music-empty">No songs yet. Request one below if you have a favourite.</li>';
       return;
     }
     list.innerHTML = mp3.tracks.map((track, i) => `
       <li>
-        <button type="button" class="music-track${i === mp3.index && mp3.playing ? ' is-playing' : ''}" data-track="${i}">
+        <button type="button" class="music-track${i === mp3.index && mp3.playing ? ' is-playing' : ''}" data-track="${i}"${i === mp3.index && mp3.playing ? ' aria-current="true"' : ''}>
           ${escHtml(track.name)}
         </button>
       </li>`).join('');
@@ -2134,14 +2328,33 @@
     if ($('music-now')) $('music-now').textContent = status;
     if ($('mp3-emoji')) $('mp3-emoji').classList.toggle('spin', mp3.playing);
     const mark = mp3.playing ? '⏸' : '▶';
-    if ($('mp3-play')) $('mp3-play').textContent = mark;
-    if ($('music-play')) $('music-play').textContent = mark;
+    const playLabel = mp3.playing ? 'Pause' : 'Play';
+    ['mp3-play', 'music-play'].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.textContent = mark;
+      btn.setAttribute('aria-label', playLabel);
+    });
     const err = $('music-error');
     if (err) {
       err.hidden = !mp3.error;
       err.textContent = mp3.error || '';
     }
-    renderMusicList();
+    if (!markPlayingTrack()) renderMusicList();
+  }
+
+  function markPlayingTrack() {
+    const list = $('music-list');
+    if (!list) return false;
+    const buttons = list.querySelectorAll('[data-track]');
+    if (buttons.length !== mp3.tracks.length) return false;
+    buttons.forEach((btn, i) => {
+      const on = i === mp3.index && mp3.playing;
+      btn.classList.toggle('is-playing', on);
+      if (on) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+    });
+    return true;
   }
 
   window.playAudioTrack = function (src) {

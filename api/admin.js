@@ -24,6 +24,7 @@ const COOKIE_MAX  = 60 * 60 * 24 * 14;
 const SLUG_RE     = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const STATUSES    = new Set(['active', 'draft', 'ended']);
 const MAX_UPLOAD  = 25 * 1024 * 1024;
+const MAX_QUESTIONS = 80;
 
 const router = express.Router();
 router.use(express.json({ limit: '1mb' }));
@@ -426,8 +427,16 @@ router.get('/events/:id', (req, res) => {
   const guestbookCount = db.prepare(
     'SELECT COUNT(*) AS n FROM guestbook_entries WHERE event_id = ?'
   ).get(event.id).n;
+  const requestCount = requests.count(event.id);
+  const rsvpComing = rsvp.summary(rsvp.list(event.id)).coming;
   res.json({
-    event:      serializeEvent(event, { scoreCount, questionCount: questions.length, guestbookCount }),
+    event:      serializeEvent(event, {
+      scoreCount,
+      questionCount: questions.length,
+      guestbookCount,
+      requestCount,
+      rsvpComing,
+    }),
     quiz:       serializeQuiz(quiz),
     questions:  questions.map(serializeQuestion),
   });
@@ -626,7 +635,11 @@ router.get('/events/:id/scores', (req, res) => {
   if (!event) return res.status(404).json({ error: 'Event not found.' });
   const rows = db.prepare(`
     SELECT id, player_name, score, total_questions, created_at
-    FROM score_submissions WHERE event_id = ? ORDER BY score DESC, created_at ASC
+    FROM score_submissions WHERE event_id = ?
+    ORDER BY
+      CASE WHEN total_questions > 0 THEN CAST(score AS REAL) / total_questions ELSE 0 END DESC,
+      score DESC,
+      created_at ASC
   `).all(event.id);
   res.json({
     count: rows.length,
@@ -821,20 +834,35 @@ router.post('/events/:id/questions', (req, res) => {
   const parsed = readQuestionBody(req.body || {});
   if (parsed.error) return res.status(400).json({ error: parsed.error });
 
-  const max = db.prepare(
-    'SELECT COALESCE(MAX(sort_order), -1) AS n FROM quiz_questions WHERE quiz_id = ?'
-  ).get(quiz.id).n;
   const id = uid();
-  db.prepare(`
-    INSERT INTO quiz_questions
-      (id, quiz_id, sort_order, submitted_by, question_type, question,
-       image_url, options_json, correct_index, fun_fact, audio_clip)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id, quiz.id, max + 1, parsed.submittedBy, parsed.type, parsed.question,
-    parsed.image, JSON.stringify(parsed.options), parsed.correctIndex,
-    parsed.funFact, parsed.audioClip,
-  );
+  try {
+    db.transaction(() => {
+      const count = db.prepare(
+        'SELECT COUNT(*) AS n FROM quiz_questions WHERE quiz_id = ?'
+      ).get(quiz.id).n;
+      if (count >= MAX_QUESTIONS) {
+        const err = new Error('This quiz is full.');
+        err.status = 400;
+        throw err;
+      }
+      const max = db.prepare(
+        'SELECT COALESCE(MAX(sort_order), -1) AS n FROM quiz_questions WHERE quiz_id = ?'
+      ).get(quiz.id).n;
+      db.prepare(`
+        INSERT INTO quiz_questions
+          (id, quiz_id, sort_order, submitted_by, question_type, question,
+           image_url, options_json, correct_index, fun_fact, audio_clip)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        id, quiz.id, max + 1, parsed.submittedBy, parsed.type, parsed.question,
+        parsed.image, JSON.stringify(parsed.options), parsed.correctIndex,
+        parsed.funFact, parsed.audioClip,
+      );
+    })();
+  } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
+    throw err;
+  }
   touchEvent(event.id);
   const row = db.prepare('SELECT * FROM quiz_questions WHERE id = ?').get(id);
   res.status(201).json({ question: serializeQuestion(row) });
